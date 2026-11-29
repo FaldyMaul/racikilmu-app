@@ -3,6 +3,7 @@
  * proxies /api and /files to it. Start with `npm run dev` (both) or `npm run server`.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { checkAccess } from './access.ts';
 import { createReadStream, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
 import type { CourseDoc, CustomVoice, FinalKind, Item, ItemType, PresenterId, Slide, VideoDoc, VideoStyle } from '../shared/course.ts';
@@ -901,6 +902,7 @@ const DIST = join(APP_DIR, 'dist');
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://localhost');
   try {
+    if (!(await checkAccess(req, res, url))) return;
     if (url.pathname.startsWith('/library/')) {
       const base = resolve(LIB_DIR);
       const file = resolve(normalize(join(base, decodeURIComponent(url.pathname.slice('/library/'.length)))));
