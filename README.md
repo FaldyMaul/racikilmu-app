@@ -42,6 +42,15 @@ Course data is stored in `server-data/courses/<id>/` (`course.json`, extracted s
 images, voice clips, videos, export zips). Delete a course from the home page to remove it.
 The rail shows what each course has spent on AI so far.
 
+## Hosted test copy
+
+- **Render (free):** `render.yaml` + `Dockerfile`. Create it once from
+  https://dashboard.render.com/blueprint/new?repo=https://github.com/FaldyMaul/racikilmu-app and enter the keys
+  when asked. Every push to `main` redeploys. 512 MB RAM: video rendering may run out of memory.
+- **Hugging Face Space (needs PRO):** `python scripts/deploy_hf.py`.
+- `RACIKILMU_ACCESS_PASSWORD` turns on a sign-in page (`server/access.ts`). Without it, anyone with the link can spend the fal credit.
+- Hosted data is not kept: courses are lost when the service restarts. Presenter loops (`../projects/assets`) are not in the repo, so presenters show as missing.
+
 ## Structure
 
 ```text

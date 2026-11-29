@@ -1,0 +1,25 @@
+# Render blueprint: one free Docker web service built from ./Dockerfile.
+# Keys marked "sync: false" are NOT stored here: Render asks for their values when the
+# blueprint is created and keeps them in the service's Environment settings.
+services:
+  - type: web
+    name: racikilmu
+    runtime: docker
+    plan: free
+    region: singapore
+    branch: main
+    autoDeploy: true
+    healthCheckPath: /
+    envVars:
+      - key: PORT
+        value: "7860"
+      - key: NODE_OPTIONS
+        value: "--max-old-space-size=384"
+      - key: FAL_KEY
+        sync: false
+      - key: RACIKILMU_ACCESS_PASSWORD
+        sync: false
+      - key: RACIKILMU_PRICE_VOICE_PER_1K_CHARS
+        sync: false
+      - key: RACIKILMU_PRICE_IMAGE
+        sync: false
