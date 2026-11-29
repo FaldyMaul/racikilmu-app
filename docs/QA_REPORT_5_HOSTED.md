@@ -89,5 +89,5 @@ In low-memory mode, ffmpeg gets one decoding thread per input, one encoding thre
 
 ## 4. What the lecturer needs to do on Render
 1. **Connect a storage bucket** (README, "Keep courses safe"). Until then, every restart (15 minutes idle, a crash, every push) still deletes the courses on the server. Each browser keeps its own copy to put back, but uploaded files and made videos are only on the server.
-2. After this deploy, the existing hosted courses are already gone, unless a browser that opened them still has its copy. That browser's home page then shows "Courses the server lost".
+2. Courses lost on the hosted copy before this deploy cannot come back: browsers only start keeping a copy with this version. From now on, a course that a browser has opened can be put back from that browser's home page ("Courses the server lost").
 3. If "Make the video" still restarts the instance, set `RACIKILMU_FF_BENCH=1` once and read the `[ffmpeg] peak … MB` lines in the Render log, or move to a plan with more memory.
