@@ -6,6 +6,7 @@ import { useApp } from '../../store/app';
 import type { CourseDoc } from '../../../shared/course.ts';
 import { scopeToHref, type AgentRole } from '../../domain/pipeline';
 import { AgentMark } from '../brand';
+import { Mascot } from './Mascot';
 import { LAYOUT_GROUPS, PALETTES, SYSTEMS } from '../../../shared/themes.ts';
 import { ease } from '../ui';
 
@@ -25,13 +26,14 @@ function quickQuestions(scope: string): string[] {
   if (/outline\/week\//.test(scope)) return ['Does this week need every kind of item?', 'Is anything missing this week?', 'Rewrite this week’s materials to be simpler'];
   if (scope.startsWith('blueprint/')) return ['Make this clearer for students', 'Is this measurable?'];
   if (scope === 'blueprint') return ['Are the competency weights sensible?', 'Is any competency missing?'];
-  if (scope.startsWith('outline') || scope.startsWith('approve')) return ['Which week looks weakest?', 'What should I check before approving?'];
+  if (scope.startsWith('outline') || scope.startsWith('approve')) return ['Which week looks weakest?', 'What should I check before approving?', 'Make the whole course easier for first-year students'];
   if (/content\/week\/\d+\/item\//.test(scope)) return ['Is this clear for undergraduates?', 'Does it cover all its outcomes?'];
   if (/video\/\w+\/slide\//.test(scope)) return ['Suggest a better layout for this slide', 'Shorten this narration', 'Make the title clearer', 'Where should the presenter stand?'];
   if (/^video\/\w+$/.test(scope)) return ['Suggest a design theme for this video', 'Which slide is weakest?', 'Where would a worked example help?', 'Is the video too long?'];
   if (scope.startsWith('video')) return ['What makes a good lecture video?'];
   if (scope.startsWith('quiz')) return ['Are any questions ambiguous?', 'Are the answers spread evenly?'];
   if (scope.startsWith('final')) return ['Do these parts assess every competency?'];
+  if (scope === 'course' || scope.startsWith('sources') || scope.startsWith('deliver')) return ['What should I do next?', 'Make the whole course easier for first-year students', 'Add more practice to every week'];
   return ['What should I do next?'];
 }
 
@@ -67,7 +69,7 @@ export function Assistant({ doc, embedded }: { doc: CourseDoc; embedded?: boolea
   return (
     <aside className={`copilot${embedded ? ' copilot--embedded' : ''}`} aria-label="Assistant">
       {!embedded && <div className="copilot-head">
-        <AgentMark agent={helper.agent} size={32} />
+        <Mascot size={38} />
         <div className="grow">
           <strong className="copilot-title">Assistant</strong>
           <div className="copilot-sub">{helper.agent}, your {helper.role}</div>

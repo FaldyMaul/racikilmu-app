@@ -246,8 +246,8 @@ export function LookPanel({ doc, v, style, lib, onAskVideo }: { doc: CourseDoc; 
       <Section title="Presenter" hint="A short repeating video of the presenter. The mouth does not move with the voice yet.">
         <div className="person-grid">
           {lib?.presenters.map((p) => (
-            <Choice key={p.id} rec={p.id === 'arman'} on={style.presenter === p.id} onClick={() => setStyle({ presenter: p.id, voice: { kind: 'preset', id: p.voiceId, label: `${p.name} voice` } })}>
-              <span className="person-img">{p.poses[0]?.still ? <img src={p.poses[0].still} alt="" /> : null}</span><b>{p.name}</b><span>{p.title}</span>
+            <Choice key={p.id} rec={p.id === 'arman' && p.available !== false} on={style.presenter === p.id} disabled={p.available === false} onClick={() => setStyle({ presenter: p.id, voice: { kind: 'preset', id: p.voiceId, label: `${p.name} voice` } })}>
+              <span className="person-img">{p.poses[0]?.still ? <img src={p.poses[0].still} alt="" /> : null}</span><b>{p.name}</b><span>{p.available === false ? 'Not on this server' : p.title}</span>
             </Choice>
           ))}
           <Choice on={style.presenter === 'none'} onClick={() => setStyle({ presenter: 'none' })}><span className="person-img none"><UserX aria-hidden="true" /></span><b>No presenter</b><span>Slides only</span></Choice>

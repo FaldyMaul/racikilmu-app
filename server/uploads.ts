@@ -62,7 +62,7 @@ export async function receiveFile(id: string, rel: string, req: IncomingMessage)
   if (declared > MAX_FILE_MB * 1e6) throw new UploadError(`“${rel.split(/[\\/]/).pop()}” is larger than ${MAX_FILE_MB} MB.`);
   if (usedBytes(base) + declared > MAX_UPLOAD_MB * 1e6) throw new UploadError(`All files together may be at most ${MAX_UPLOAD_MB / 1000} GB.`);
   mkdirSync(dirname(target), { recursive: true });
-  const part = `${target}.part`;
+  const part = `${target}.${uid(4)}.part`; // unique, so two uploads of the same name never share a half-written file
   let bytes = 0;
   await new Promise<void>((ok, fail) => {
     const out = createWriteStream(part);

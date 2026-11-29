@@ -8,6 +8,8 @@ import { runningJobs, useApp, useDoc } from '../../store/app';
 import { STEPS, journey } from '../../../shared/journey.ts';
 import type { CourseDoc } from '../../../shared/course.ts';
 import { ease } from '../ui';
+import { LostCourse, StorageNote } from './Recover';
+import { Mascot } from '../copilot/Mascot';
 import { JobProgress } from '../progress/JobProgress';
 
 /* ================= App shell ================= */
@@ -25,6 +27,7 @@ export function AppShell() {
         <div className="spacer" />
         <span className="avatar" title="Lecturer">L</span>
       </header>
+      <StorageNote />
       <Outlet />
       <Toasts />
     </div>
@@ -92,6 +95,7 @@ export function CourseShell() {
   const loc = useLocation();
   const doc = useDoc(courseId);
   const { load, assistantOpen, setAssistantOpen } = useApp();
+  const lost = useApp((s) => s.lost[courseId]);
   const busy = runningJobs(doc).length > 0;
 
   useEffect(() => { load(courseId); }, [courseId, load]);
@@ -101,6 +105,7 @@ export function CourseShell() {
     return () => window.clearInterval(t);
   }, [courseId, busy, load]);
 
+  if (!doc && lost) return <LostCourse id={courseId} message={lost} />;
   if (!doc) return <main id="main" className="route-loading" aria-busy="true" />;
   const j = journey(doc);
   const base = `/c/${doc.id}`;
@@ -110,7 +115,7 @@ export function CourseShell() {
   const u = doc.usage;
 
   return (
-    <div className={`course-layout${assistantOpen && !focus ? ' with-copilot' : ''}${focus ? ' course-layout--focus' : ''}`}>
+    <div className={`course-layout${focus ? ' course-layout--focus' : ''}`}>
       <nav className="rail" aria-label="Course steps">
         <Link to={base} className="rail-course">
           <CourseCover seed={doc.id.split('').reduce((s, c) => s + c.charCodeAt(0), 0)} height={52} label={doc.code || undefined} />
@@ -141,7 +146,6 @@ export function CourseShell() {
         <div className="spacer" />
         {/* work in progress and the assistant live in the rail, so they never cover the page */}
         <JobTray doc={doc} />
-        <button className="rail-ask" aria-pressed={assistantOpen} onClick={() => setAssistantOpen(!assistantOpen)}><Sparkles aria-hidden="true" />{assistantOpen ? 'Hide the assistant' : 'Ask the assistant'}</button>
         <div className="rail-run" title="AI services used for this course so far">
           <div className="row" style={{ gap: 6 }}><Cpu aria-hidden="true" style={{ width: 14 }} /><span className="eyebrow">AI used so far</span></div>
           <div className="usage-grid">
@@ -153,13 +157,37 @@ export function CourseShell() {
 
       <div className="course-main"><Outlet /></div>
 
+      {/* the assistant: a character in the bottom-right corner that opens a chat window (the video editor has its own) */}
+      {!focus && <AssistantLauncher doc={doc} open={assistantOpen} setOpen={setAssistantOpen} />}
+    </div>
+  );
+}
+
+function AssistantLauncher({ doc, open, setOpen }: { doc: CourseDoc; open: boolean; setOpen: (o: boolean) => void }) {
+  // a reply that arrived while the window was closed shows a dot on the character
+  const last = doc.assistant.filter((m) => m.role === 'assistant').at(-1)?.id ?? '';
+  const [seen, setSeen] = useState(last);
+  useEffect(() => { if (open) setSeen(last); }, [open, last]);
+  useEffect(() => {
+    if (!open) return;
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
+  }, [open, setOpen]);
+  const unread = !open && last && last !== seen;
+  return (
+    <>
       <AnimatePresence>
-        {assistantOpen && !focus && (
-          <motion.div className="copilot-dock" initial={{ x: 24, opacity: 0 }} animate={{ x: 0, opacity: 1 }} exit={{ x: 24, opacity: 0, transition: { duration: 0.18 } }} transition={{ duration: 0.35, ease }}>
+        {open && (
+          <motion.div className="assist-pop" role="dialog" aria-label="Assistant" initial={{ opacity: 0, y: 16, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 12, scale: 0.98, transition: { duration: 0.15 } }} transition={{ duration: 0.25, ease }}>
             <Assistant doc={doc} />
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
+      <button className="assist-fab" aria-expanded={open} aria-label={open ? 'Close the assistant' : 'Open the assistant'} title={open ? 'Close the assistant' : 'Ask the assistant'} onClick={() => setOpen(!open)}>
+        <Mascot size={52} talking={open} />
+        {open ? <span className="assist-fab-x" aria-hidden="true"><X /></span> : <span className="assist-fab-tip">Ask me</span>}
+        {unread && <span className="assist-fab-dot" aria-label="New reply" />}
+      </button>
+    </>
   );
 }

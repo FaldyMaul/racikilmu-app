@@ -134,6 +134,12 @@ async function frameCount(file: string): Promise<number> {
   return m ? Number(m[1]) : 240;
 }
 
+/** Whether this server has the presenter's video clips (they are not in the hosted copy: real people's likeness). */
+export function presenterAvailable(id: string) {
+  const p = PRESENTERS[id as PresenterId];
+  return !!p && p.poses.every((ps) => existsSync(join(ASSET_SRC, 'avatar_loop', ps.file)));
+}
+
 /** Prepare every pose of every presenter in the background (a few minutes on first start). */
 export function warmPresenters() {
   (async () => {
@@ -277,7 +283,7 @@ export async function libraryInfo() {
   const assets = await builtInAssets();
   return {
     presenters: Object.values(PRESENTERS).map((p) => ({
-      id: p.id, name: p.name, title: p.title, voiceId: p.voice.id,
+      id: p.id, name: p.name, title: p.title, voiceId: p.voice.id, available: presenterAvailable(p.id),
       poses: p.poses.map((ps) => {
         const st = poseState(p, ps);
         return { id: ps.id, label: ps.label, state: st, still: st === 'ready' ? libUrl(`presenters/${p.id}_${ps.id}_${LOOP_VERSION}.png`) : undefined, clip: st === 'ready' ? libUrl(`presenters/${p.id}_${ps.id}_${LOOP_VERSION}.webm`) : undefined };

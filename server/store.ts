@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { join } from 'node:path';
 import type { CourseDoc, JobDoc } from '../shared/course.ts';
 import { DATA_DIR, now, uid } from './util.ts';
+import { removeCourse, syncCourse } from './storage.ts';
 
 const COURSES = join(DATA_DIR, 'courses');
 mkdirSync(COURSES, { recursive: true });
@@ -10,15 +11,21 @@ mkdirSync(COURSES, { recursive: true });
 const docs = new Map<string, CourseDoc>();
 const timers = new Map<string, NodeJS.Timeout>();
 
-for (const id of readdirSync(COURSES)) {
-  const f = join(COURSES, id, 'course.json');
-  if (!existsSync(f)) continue;
-  try {
-    const doc = JSON.parse(readFileSync(f, 'utf8')) as CourseDoc;
-    // jobs that were running when the server stopped cannot resume
-    for (const j of doc.jobs) if (j.state === 'running') { j.state = 'failed'; j.error = 'The server restarted while this was running. Start it again.'; }
-    docs.set(id, doc);
-  } catch { /* skip unreadable */ }
+/** Read every course from disk. Called at start-up, after durable storage has put its copy back (storage.restore). */
+export function loadDocs() {
+  docs.clear();
+  for (const id of readdirSync(COURSES)) {
+    const f = join(COURSES, id, 'course.json');
+    if (!existsSync(f)) continue;
+    try {
+      const doc = JSON.parse(readFileSync(f, 'utf8')) as CourseDoc;
+      // jobs that were running when the server stopped cannot resume
+      for (const j of doc.jobs) if (j.state === 'running') { j.state = 'failed'; j.error = 'The server restarted while this was running. Start it again.'; }
+      docs.set(id, doc);
+    } catch { /* skip unreadable */ }
+  }
+  try { times = JSON.parse(readFileSync(TIMES_FILE, 'utf8')); } catch { /* first run */ }
+  return docs.size;
 }
 
 export const courseDir = (id: string) => join(COURSES, id);
@@ -37,6 +44,7 @@ export function createDoc(doc: CourseDoc) {
 export function deleteDoc(id: string) {
   docs.delete(id);
   rmSync(courseDir(id), { recursive: true, force: true });
+  void removeCourse(id);
 }
 
 function saveNow(doc: CourseDoc) {
@@ -46,12 +54,14 @@ function saveNow(doc: CourseDoc) {
   const data = JSON.stringify(doc, null, 1);
   writeFileSync(tmp, data);
   // Windows: the target can be held for a moment by a virus scanner or indexer (EPERM/EBUSY). Retry, then write in place.
-  for (let i = 0; i < 6; i++) {
-    try { renameSync(tmp, join(dir, 'course.json')); return; }
+  let moved = false;
+  for (let i = 0; i < 6 && !moved; i++) {
+    try { renameSync(tmp, join(dir, 'course.json')); moved = true; }
     catch (e) { if (!['EPERM', 'EBUSY', 'EACCES'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40 * (i + 1)); }
   }
-  writeFileSync(join(dir, 'course.json'), data);
-  rmSync(tmp, { force: true });
+  if (!moved) { writeFileSync(join(dir, 'course.json'), data); rmSync(tmp, { force: true }); }
+  // copy what changed to durable storage (no-op without a bucket)
+  syncCourse(doc.id);
 }
 
 /** Debounced save; every mutation calls this. */

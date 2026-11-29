@@ -4,8 +4,9 @@
  */
 import { create } from 'zustand';
 import type { CourseDoc, CourseSummary } from '../../shared/course.ts';
+import { keep } from './backup';
 
-export class ApiError extends Error {}
+export class ApiError extends Error { status: number; constructor(msg: string, status = 0) { super(msg); this.status = status; } }
 
 export async function api<T = CourseDoc>(method: string, path: string, body?: unknown): Promise<T> {
   let r: Response;
@@ -15,7 +16,7 @@ export async function api<T = CourseDoc>(method: string, path: string, body?: un
     throw new ApiError('The RacikIlmu server is not running. Start it with “npm run dev”.');
   }
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new ApiError(j.error ?? `Something went wrong (${r.status}).`);
+  if (!r.ok) throw new ApiError(j.error ?? `Something went wrong (${r.status}).`, r.status);
   return j as T;
 }
 
@@ -23,6 +24,8 @@ export interface Toast { id: string; text: string; tone?: 'success' | 'error' | 
 
 interface AppState {
   docs: Record<string, CourseDoc>;
+  /** Courses the server no longer has (it answered 404): the shell offers to put them back from this browser. */
+  lost: Record<string, string>;
   courses: CourseSummary[] | null;
   toasts: Toast[];
   assistantOpen: boolean;
@@ -47,6 +50,7 @@ const uid = () => Math.random().toString(36).slice(2, 9);
 
 export const useApp = create<AppState>()((set, get) => ({
   docs: {},
+  lost: {},
   courses: null,
   toasts: [],
   assistantOpen: false,
@@ -63,19 +67,27 @@ export const useApp = create<AppState>()((set, get) => ({
     try {
       const d = await api('GET', `/courses/${id}`);
       const old = get().docs[id];
+      if (get().lost[id]) set((s) => { const l = { ...s.lost }; delete l[id]; return { lost: l }; });
       if (old && old.updatedAt === d.updatedAt && old.jobs.length === d.jobs.length && old.jobs[0]?.state === d.jobs[0]?.state) return old;
-      set((s) => ({ docs: { ...s.docs, [id]: d } })); return d;
+      set((s) => ({ docs: { ...s.docs, [id]: d } })); void keep(d); return d;
     }
-    catch (e) { get().toast((e as Error).message, 'error'); return null; }
+    catch (e) {
+      // a course the server lost: no toast every few seconds; the course page explains and offers to restore
+      if (e instanceof ApiError && e.status === 404) { set((s) => { const docs = { ...s.docs }; delete docs[id]; return { docs, lost: { ...s.lost, [id]: e.message } }; }); return null; }
+      get().toast((e as Error).message, 'error'); return null;
+    }
   },
   act: async (id, method, path, body, done) => {
     try {
       const res = await api<CourseDoc | { doc: CourseDoc }>(method, `/courses/${id}${path}`, body);
       const d = 'doc' in res ? res.doc : res;
-      set((s) => ({ docs: { ...s.docs, [id]: d } }));
+      set((s) => ({ docs: { ...s.docs, [id]: d } })); void keep(d);
       if (done) get().toast(done, 'success');
       return d;
-    } catch (e) { get().toast((e as Error).message, 'error'); return null; }
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404 && /course/i.test(e.message)) { set((s) => ({ lost: { ...s.lost, [id]: e.message } })); return null; }
+      get().toast((e as Error).message, 'error'); return null;
+    }
   },
   toast: (text, tone = 'info') => {
     const id = uid();

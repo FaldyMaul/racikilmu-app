@@ -9,6 +9,7 @@ import { isBusy, useApp } from '../../store/app';
 import { itemBuilderPath, itemTypeDef } from '../../domain/pipeline';
 import { CheckList, ErrorNote, Md, Working, useScope, withoutTitle } from './common';
 import { WeekMapChips, WeekMapPanel } from './WeekMap';
+import { WriteAllButton } from './WriteAll';
 
 const FINDING = { fix: { label: 'Fix', tone: 'danger' }, check: { label: 'Check', tone: 'warning' }, note: { label: 'Note', tone: 'info' } } as const;
 
@@ -34,20 +35,21 @@ export function Content() {
   const written = current ? cw?.items[current.key] : undefined;
   const firstWeek = weeks.filter((x) => !x.finalWeek)[0].week;
   const blockedBySample = w.week !== firstWeek && doc.content[firstWeek]?.state !== 'APPROVED';
-  const busy = isBusy(doc, `content-${w.week}`);
+  const busy = isBusy(doc, `content-${w.week}`) || isBusy(doc, 'content-all');
   const go = (n: number, key?: string) => { setParams(key ? { week: String(n), item: key } : { week: String(n) }, { replace: !!key }); };
   const write = () => act(doc.id, 'POST', `/content/${w.week}/generate`);
 
   return (
     <Page wide>
-      <StepHead stepId="content" mark="weekly materials" />
+      <StepHead stepId="content" mark="weekly materials" actions={<WriteAllButton doc={doc} />} />
+      <Working doc={doc} kind="content-all" title="Writing several weeks, one after another" />
       <nav className="week-strip" aria-label="Weeks">
         {weeks.map((x) => {
           const s = x.finalWeek ? null : doc.content[x.week]?.state ?? 'NOT_STARTED';
           return (
             <button key={x.week} className="week-pill" aria-current={x.week === w.week ? 'true' : undefined} onClick={() => go(x.week)}>
               {x.week === w.week && <span className="week-pill-bg" />}
-              <span className="week-pill-in"><strong>Week {x.week}</strong>{s ? <Dot state={s} /> : <span className="muted" style={{ fontSize: 11 }}>Final</span>}</span>
+              <span className="week-pill-in"><strong>Week {x.week}</strong>{doc.content[x.week]?.queued ? <span className="queued-dot" title="Waiting in line to be written" /> : s ? <Dot state={s} /> : <span className="muted" style={{ fontSize: 11 }}>Final</span>}</span>
             </button>
           );
         })}

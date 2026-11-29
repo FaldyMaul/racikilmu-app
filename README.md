@@ -49,7 +49,28 @@ The rail shows what each course has spent on AI so far.
   when asked. Every push to `main` redeploys. 512 MB RAM: video rendering may run out of memory.
 - **Hugging Face Space (needs PRO):** `python scripts/deploy_hf.py`.
 - `RACIKILMU_ACCESS_PASSWORD` turns on a sign-in page (`server/access.ts`). Without it, anyone with the link can spend the fal credit.
-- Hosted data is not kept: courses are lost when the service restarts. Presenter loops (`../projects/assets`) are not in the repo, so presenters show as missing.
+- Presenter loops (`../projects/assets`) are not in the repo, so presenters show as missing.
+
+### Keep courses safe (important on Render free)
+
+Render's free disk is **wiped whenever the service restarts**: after 15 minutes without visitors, after a crash
+(for example running out of memory while making a video) and on every push to `main`. Without storage, every course
+is lost then ("This course does not exist"). Two ways to keep them:
+
+1. **A storage bucket (works on the free plan).** Any S3-compatible bucket; Cloudflare R2 has a free tier (10 GB).
+   Create a bucket and an API token with read and write access to it, then set these in Render → the service →
+   *Environment* (never in the repo):
+   `RACIKILMU_S3_BUCKET`, `RACIKILMU_S3_ENDPOINT` (for R2: `https://<account-id>.r2.cloudflarestorage.com`),
+   `RACIKILMU_S3_ACCESS_KEY_ID`, `RACIKILMU_S3_SECRET_ACCESS_KEY` (`RACIKILMU_S3_REGION` is `auto` for R2).
+   The server then copies every change to the bucket (`server/storage.ts`) and restores everything when it starts.
+2. **A Render persistent disk (paid plan).** Mount it, set `RACIKILMU_DATA` to the mount path and `RACIKILMU_DURABLE_DISK=1`.
+
+Without either, the app shows a warning, and every browser keeps a copy of each course it opened: the home page
+then offers to **put a lost course back** (texts, plans, materials, quizzes, video plans; reference files and videos
+must be added or made again).
+
+**Memory.** Making a video runs Chromium and ffmpeg; 512 MB is tight. The container sets `RACIKILMU_LOW_MEMORY=1`
+and `RACIKILMU_FFMPEG_THREADS=1`. If Render still restarts during "Make the video", use a plan with more memory.
 
 ## Structure
 
@@ -67,6 +88,7 @@ docs/        product blueprint, data model, prompt map, QA reports
 - `docs/QA_REPORT_2.md`: second pass after the fixes
 - `docs/VIDEO_STUDIO.md`: the video studio (choices, how a video is made, Module 10/11 benchmark, QA)
 - `docs/VIDEO_QA_ROUND_4.md`: video builder QA round 4 (set-up first, one canvas, worked-example looks) and its results
+- `docs/QA_REPORT_5_HOSTED.md`: the hosted (Render) end-to-end QA: lost courses, storage, assistant, write all weeks
 
 Automatic checks are technical evidence only. They do not replace the lecturer's reading,
 academic review, or the quality-review decision.

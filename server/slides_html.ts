@@ -77,7 +77,10 @@ export class Capture {
     const port = await freePort();
     this.prof = mkdtempSync(join(tmpdir(), 'racik_cap_'));
     this.proc = spawn(browserPath(), ['--headless=new', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', `--remote-debugging-port=${port}`, `--user-data-dir=${this.prof}`, '--window-size=1920,1080',
-      '--force-device-scale-factor=1', '--hide-scrollbars', '--mute-audio', '--no-first-run', '--allow-file-access-from-files', 'about:blank'], { stdio: 'ignore' });
+      '--force-device-scale-factor=1', '--hide-scrollbars', '--mute-audio', '--no-first-run', '--allow-file-access-from-files',
+      // small hosts: one renderer, no background services, a smaller script heap
+      ...(ENV.RACIKILMU_LOW_MEMORY === '1' ? ['--renderer-process-limit=1', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--disable-features=Translate,MediaRouter,OptimizationHints', '--js-flags=--max-old-space-size=192'] : []),
+      'about:blank'], { stdio: 'ignore' });
     let url: string | undefined;
     for (let i = 0; i < 80 && !url; i++) {
       await sleep(250);

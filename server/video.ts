@@ -16,7 +16,7 @@ import { filesDir, fileUrl } from './store.ts';
 import { findItem, system, weekSection } from './pipeline.ts';
 import { CASE_LAYOUTS, LAYOUT_GROUPS, PALETTES, SYSTEMS } from '../shared/themes.ts';
 import type { CaseLook, Theme } from '../shared/course.ts';
-import { words } from './util.ts';
+import { ENV, words } from './util.ts';
 import type { JobCtl } from './store.ts';
 import { FRAMES, LIB_DIR, OUTRO_SRC, PRESENTERS, builtInAssets, ensurePose, keyFilter, voiceSpec } from './library.ts';
 import { Capture, ICONS, captureSlide, ensureFonts, ensureVendor, slidePage } from './slides_html.ts';
@@ -592,7 +592,33 @@ async function edgeColour(file: string): Promise<string> {
     return b.length >= 3 ? [b[0], b[1], b[2]].map((x) => x.toString(16).padStart(2, '0')).join('').toUpperCase() : 'F8F9FA';
   } catch { return 'F8F9FA'; }
 }
-const ff = (args: string[], cwd: string) => run(ffmpegPath!, ['-y', '-v', 'error', ...args], { cwd, maxBuffer: 1 << 26 });
+/** Small hosts (Render free: 512 MB) run out of memory with ffmpeg's default thread count; RACIKILMU_FFMPEG_THREADS caps it. */
+/**
+ * Small hosts (Render free: 512 MB for everything) ran out of memory in the final pass: measured peak 578 MB for
+ * ffmpeg alone at "medium" with default threads. Low-memory mode (RACIKILMU_LOW_MEMORY=1, or a thread count) uses one
+ * decoding thread per input, one encoding thread, filter threads 1, a short look-ahead and one reference frame,
+ * and "veryfast" instead of "medium" (similar file size): measured 238 MB for the same pass.
+ */
+const LOW_MEM = ENV.RACIKILMU_LOW_MEMORY === '1';
+const FF_N = ENV.RACIKILMU_FFMPEG_THREADS ? String(Number(ENV.RACIKILMU_FFMPEG_THREADS) || 1) : LOW_MEM ? '1' : '';
+const FF_BENCH = ENV.RACIKILMU_FF_BENCH === '1'; // log each step's peak memory (diagnostics)
+export function ffArgs(args: string[]) {
+  if (!FF_N) return args;
+  const out: string[] = [];
+  const last = args.length - 1;
+  for (let i = 0; i < last; i++) { if (args[i] === '-i') out.push('-threads', FF_N); out.push(args[i]); }
+  if (LOW_MEM && out.includes('libx264')) {
+    const p = out.indexOf('-preset'); if (p >= 0 && out[p + 1] === 'medium') out[p + 1] = 'veryfast';
+    if (!out.includes('-x264-params')) out.push('-x264-params', 'rc-lookahead=10:ref=1:sync-lookahead=0');
+  }
+  // filter threads are global options (first); the encoder's -threads is an output option (just before the output file)
+  return ['-filter_threads', FF_N, '-filter_complex_threads', FF_N, ...out, '-threads', FF_N, args[last]];
+}
+const ff = async (args: string[], cwd: string) => {
+  const r = await run(ffmpegPath!, ['-y', ...(FF_BENCH ? ['-v', 'info', '-nostats', '-benchmark'] : ['-v', 'error']), ...ffArgs(args)], { cwd, maxBuffer: 1 << 26 });
+  if (FF_BENCH) console.log(`[ffmpeg] peak ${Math.round(Number(String(r.stderr).match(/maxrss=(\d+)kB/)?.[1] ?? 0) / 1024)} MB · ${String(args[args.length - 1]).split(/[\\/]/).pop()}`);
+  return r;
+};
 
 export async function assemble(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   if (!ffmpegPath) throw new Error('ffmpeg is not available');

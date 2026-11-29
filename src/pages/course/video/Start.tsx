@@ -27,6 +27,9 @@ export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: 
   const [focus, setFocus] = useState(v.setup?.caseFocus ?? '');
   const [autoMake, setAutoMake] = useState(v.setup?.autoMake ?? false);
   useEffect(() => { setSt(v.style ?? doc.videoStyle ?? recommendedStyle()); }, [v.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // a presenter whose clips are not on this server (hosted copy) cannot be used: switch to slides only
+  const unavailable = lib?.presenters.find((p) => p.id === st.presenter)?.available === false;
+  useEffect(() => { if (unavailable) setSt((x) => ({ ...x, presenter: 'none' })); }, [unavailable]);
   const job = runningJobs(doc).find((j) => j.kind === `video-${v.id}`);
 
   if (job) {
@@ -42,6 +45,7 @@ export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: 
 
   const presenter = lib?.presenters.find((p) => p.id === st.presenter);
   const mismatch = presenter && st.voice.id !== presenter.voiceId;
+  // on a hosted copy the presenters' clips are not on the server: such a presenter cannot be chosen
   const mins = (doc.profile.minMinutes + doc.profile.maxMinutes) / 2;
   const u = plannedUnits(mins, st, caseLook !== 'none');
   const rows = costRows({ prices, planned: false, textCalls: u.textCalls - (caseLook !== 'none' ? 1 : 0), caseLook, voiceClips: u.voiceClips, voiceChars: u.voiceChars, voiceLabel: st.voice.label, pictures: u.pictures, subtitles: doc.profile.subtitleLanguage === 'id-ID', mode: st.mode, presenter: st.presenter });
@@ -86,15 +90,15 @@ export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: 
             <h3><span className="vs-n">2</span><User aria-hidden="true" />Presenter and voice</h3>
             <div className="vs-people">
               {lib?.presenters.map((p) => (
-                <button key={p.id} className="vs-person" data-on={st.presenter === p.id || undefined} aria-pressed={st.presenter === p.id} onClick={() => setSt({ ...st, presenter: p.id, voice: { kind: 'preset', id: p.voiceId, label: `${p.name} voice` } })}>
-                  <span className="vs-photo">{p.poses[0]?.still && <img src={p.poses[0].still} alt="" />}</span><b>{p.name}</b><span>{p.title}</span>
+                <button key={p.id} className="vs-person" data-on={st.presenter === p.id || undefined} aria-pressed={st.presenter === p.id} disabled={p.available === false} title={p.available === false ? 'This presenter’s video clips are not on this server' : undefined} onClick={() => setSt({ ...st, presenter: p.id, voice: { kind: 'preset', id: p.voiceId, label: `${p.name} voice` } })}>
+                  <span className="vs-photo">{p.poses[0]?.still && <img src={p.poses[0].still} alt="" />}</span><b>{p.name}</b><span>{p.available === false ? 'Not on this server' : p.title}</span>
                 </button>
               ))}
               <button className="vs-person" data-on={st.presenter === 'none' || undefined} aria-pressed={st.presenter === 'none'} onClick={() => setSt({ ...st, presenter: 'none' })}>
                 <span className="vs-photo none"><User aria-hidden="true" /></span><b>No presenter</b><span>Slides only</span>
               </button>
             </div>
-            <p className="vs-note">The presenter is a short repeating clip; the mouth does not move with the voice yet.</p>
+            <p className="vs-note">{lib?.presenters.some((p) => p.available === false) ? 'Presenters marked “Not on this server” can only be used where their video clips are installed; their voices can still be chosen below.' : 'The presenter is a short repeating clip; the mouth does not move with the voice yet.'}</p>
             <div className="vs-voice-head"><Mic aria-hidden="true" /><b>Voice</b><span className="cost-tag paid">Paid · voice clips</span></div>
             {mismatch && (
               <div className="vs-warn">{presenter!.name} appears on screen, but the voice is “{st.voice.label}”.

@@ -6,15 +6,17 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { checkAccess } from './access.ts';
 import { createReadStream, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
-import type { CourseDoc, CustomVoice, FinalKind, Item, ItemType, PresenterId, Slide, VideoDoc, VideoStyle } from '../shared/course.ts';
+import type { CourseDoc, CustomVoice, FinalKind, Item, ItemType, Week, PresenterId, Slide, VideoDoc, VideoStyle } from '../shared/course.ts';
 import { journey, nextStep, STEPS } from '../shared/journey.ts';
-import { createDoc, deleteDoc, filesDir, fileUrl, getDoc, isRunning, listDocs, runJob, save, courseDir } from './store.ts';
+import { createDoc, deleteDoc, estimateSec, filesDir, fileUrl, getDoc, isRunning, listDocs, loadDocs, runJob, save, courseDir } from './store.ts';
+import { bucketOn, durable, fetchIfMissing, flush, mediaReady, restore, status as storageStatus } from './storage.ts';
 import { scanSources } from './admission.ts';
-import { assistantReply, designPart, findItem, fitBudget, generateDesign, generateFinalBranch, generateOutline, generateQuiz, generateWeekContent, contentChecks, outlineChecks, outlineHash, quizChecks, rewriteItem, syncFinalWeek, FINAL_DEFAULTS } from './pipeline.ts';
+import { assistantReply, designPart, findItem, isContentItem, fitBudget, generateDesign, generateFinalBranch, generateOutline, generateQuiz, generateWeekContent, contentChecks, outlineChecks, outlineHash, quizChecks, rewriteItem, syncFinalWeek, FINAL_DEFAULTS } from './pipeline.ts';
 import { citeable } from '../shared/course.ts';
 import { DEFAULT_THEME } from '../shared/themes.ts';
 import { planFromSetup, planVideo } from './video.ts';
 import { applyDesign, assemble, designSlides, ensureVideos, prepareVideoDocs, invalidateRender, makeStoryboard, makeVisuals, makeVoice, recommendAvatars, resetFrom, storyboardChecks, styleOf, writeHtml } from './video.ts';
+import { presenterAvailable } from './library.ts';
 import { LIB_DIR, PRESENTERS, PREVIEW_TEXT, addCustomVoice, assetSize, customVoices, libraryInfo, prepareCloneAudio, voicePreview, warmPresenters } from './library.ts';
 import { cloneVoice } from './fal.ts';
 import { extractFrameworks, importPacks } from './frameworks.ts';
@@ -40,7 +42,7 @@ const send = (res: ServerResponse, status: number, data: unknown) => { res.write
 
 function course(id: string): CourseDoc {
   const d = getDoc(id);
-  if (!d) throw new HttpError(404, 'This course does not exist.');
+  if (!d) throw new HttpError(404, durable ? 'This course does not exist.' : 'This course is not on the server any more. This server forgets everything when it restarts, so its copy was lost. You can put it back from the copy kept in this browser.');
   return d;
 }
 function week(doc: CourseDoc, n: string) {
@@ -106,7 +108,37 @@ on('GET', '/api/health', async () => ({ ok: true, llm: SETTINGS.llmModel, falKey
 on('GET', '/api/courses', async () => listDocs().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(summary));
 
 /* uploads: the website way to give the assistant your files */
-on('GET', '/api/config', async () => ({ localFolders: LOCAL_FOLDERS, maxFileMb: MAX_FILE_MB, maxUploadMb: MAX_UPLOAD_MB }));
+on('GET', '/api/config', async () => ({ localFolders: LOCAL_FOLDERS, maxFileMb: MAX_FILE_MB, maxUploadMb: MAX_UPLOAD_MB, durable, bucket: bucketOn, storage: { ...storageStatus } }));
+
+/**
+ * Put a course back from the copy the browser keeps (for servers whose disk was wiped).
+ * The texts come back as they were; files that only the server had (reference texts, slides, voice, videos)
+ * are marked as missing, so nothing is used or shown that is not there.
+ */
+on('POST', '/api/courses/restore', async (_, req) => {
+  const b = await body(req); const d = b?.doc as CourseDoc | undefined;
+  if (!d || typeof d.id !== 'string' || !/^[a-z0-9]{6,16}$/.test(d.id) || typeof d.title !== 'string' || !Array.isArray(d.sources) || !Array.isArray(d.videos) || !Array.isArray(d.jobs)) throw bad('This is not a RacikIlmu course.');
+  if (getDoc(d.id)) throw bad('This course is already on the server.');
+  const has = (url?: string) => { if (!url) return false; const rel = url.split('?')[0].replace(/^\/files\/[^/]+\//, ''); return existsSync(join(filesDir(d.id), decodeURIComponent(rel))); };
+  // reference texts the AI quotes: without the file a source cannot be used
+  let lostRefs = 0;
+  for (const s of d.sources) if (s.kind === 'file' && s.status === 'ready' && !existsSync(join(courseDir(d.id), 'sources', `${s.id}.txt`)) && !['figure'].includes(s.role)) { s.status = 'empty'; lostRefs++; }
+  if (lostRefs) d.gaps = [{ id: uid(4), severity: 'must', title: 'Your reference files need to be added again', detail: `The server lost ${lostRefs} reference file${lostRefs > 1 ? 's' : ''} when it restarted. Press “Add files” and add the same folder again; then approve the list again.`, status: 'open' }, ...(d.gaps ?? [])];
+  // made media that is not on this server any more
+  for (const v of d.videos) {
+    for (const s of v.slides ?? []) { if (!has(s.imageUrl)) s.imageUrl = undefined; if (!has(s.audioUrl)) { s.audioUrl = undefined; s.audioSec = undefined; s.subtitle = undefined; } s.htmlUrl = undefined; }
+    if (v.videoUrl && !has(v.videoUrl)) { v.videoUrl = undefined; if (v.steps.assemble === 'DONE') v.steps.assemble = 'NOT_STARTED'; if (v.steps.approve !== 'NOT_STARTED') v.steps.approve = 'NOT_STARTED'; }
+    if (v.slides?.some((s) => !s.audioUrl) && v.steps.voice === 'DONE') v.steps.voice = 'NOT_STARTED';
+  }
+  if (d.exports) d.exports = undefined;
+  for (const j of d.jobs) if (j.state === 'running') { j.state = 'failed'; j.error = 'The server restarted while this was running. Start it again.'; }
+  d.uploadRoot = d.uploadRoot ? referencesDir(d.id) : undefined;
+  d.roots = d.uploadRoot ? [d.uploadRoot] : d.roots.filter((r) => existsSync(r));
+  createDoc(d);
+  for (const v of d.videos) if (v.slides?.length) refreshHtml(d, v);
+  save(d);
+  return { ...summary(d), lostRefs };
+});
 on('POST', '/api/uploads', async () => ({ id: newUpload() }));
 on('PUT', '/api/uploads/:id/file', async (p, req) => {
   const rel = new URL(req.url ?? '/', 'http://x').searchParams.get('path') ?? '';
@@ -192,6 +224,94 @@ on('POST', '/api/courses/:id/design/generate', async (p) => {
   runJob(doc, { kind: 'design', label: 'Drafting the course blueprint', steps: ['Read your curriculum document', 'Check the competency weights'] }, (ctl) => generateDesign(doc, ctl));
   return doc;
 });
+/** One week's plan change (title, question, remove, add, edit items). The reading and the quiz always stay. */
+function applyWeekPlan(doc: CourseDoc, w: Week, pl: { title?: string; question?: string; remove?: string[]; add?: { type: string; title?: string; description?: string; why?: string }[]; edit?: { key: string; title?: string; description?: string }[] }) {
+  const OK_TYPES = ['reading_material', 'glossary', 'video_lecture', 'guided_activity', 'interactive_poll', 'discussion_forum'];
+  if (pl.title) w.title = String(pl.title); if (pl.question) w.question = String(pl.question);
+  const gone = new Set<string>((pl.remove ?? []).filter((k) => { const it = w.items.find((i) => i.key === k); return it && !['reading_material', 'interactive_quiz'].includes(it.type); }));
+  w.items = w.items.filter((i) => !gone.has(i.key));
+  doc.videos = doc.videos.filter((v) => !gone.has(v.itemKey));
+  for (const e of pl.edit ?? []) { const it = w.items.find((i) => i.key === e.key); if (!it) continue; if (e.title) it.title = String(e.title); if (e.description) it.description = String(e.description); }
+  for (const a of pl.add ?? []) {
+    if (!OK_TYPES.includes(a.type)) continue;
+    const videos = w.items.filter((i) => i.type === 'video_lecture').length;
+    if (a.type === 'video_lecture' && videos >= doc.profile.videosPerWeek) continue;
+    if (a.type !== 'video_lecture' && w.items.some((i) => i.type === a.type)) continue;
+    const key = a.type === 'video_lecture' ? `${w.week}.2${String.fromCharCode(65 + videos)}` : `${w.week}.${w.items.length + 1}x${uid(2)}`;
+    w.items.push({ key, type: a.type as ItemType, title: String(a.title ?? 'New item'), minutes: 30, points: 0, bloom: 'Understand', cpmk: doc.design?.cpmk[0]?.id ?? '', mainCompetency: w.competencies[0] ?? '', alsoCompetencies: [], outcomes: [], description: String(a.description ?? ''), why: a.why ? String(a.why) : undefined, sources: [] });
+  }
+  fitBudget(w.items, w.budget);
+}
+
+/** A course-wide plan in plain lines for the suggestion card. */
+function describeCoursePlan(doc: CourseDoc, pl: any): string[] {
+  const out: string[] = [];
+  for (const x of Array.isArray(pl?.weeks) ? pl.weeks : []) {
+    const w = doc.outline?.weeks.find((y) => y.week === Number(x.week)); if (!w || w.finalWeek) continue;
+    const t = (k: string) => w.items.find((i) => i.key === k)?.title ?? k;
+    const bits = [x.title && `title “${x.title}”`, x.question && 'new question', ...(x.remove ?? []).map((k: string) => `remove “${t(k)}”`), ...(x.add ?? []).map((a: { type: string; title: string }) => `add ${String(a.type).replace(/_/g, ' ')} “${a.title}”`), ...(x.edit ?? []).map((e: { key: string; title?: string }) => `change “${t(e.key)}”${e.title ? ` → “${e.title}”` : ''}`)].filter(Boolean);
+    if (bits.length) out.push(`Week ${w.week}: ${bits.join('; ')}`);
+  }
+  for (const e of Array.isArray(pl?.blueprint) ? pl.blueprint : []) { const part = designPart(doc, String(e.target), String(e.id ?? '')); if (part) out.push(`Blueprint · ${part.label}: new ${e.field}`); }
+  if (pl?.rewrite?.instruction && Array.isArray(pl.rewrite.weeks) && pl.rewrite.weeks.length) out.push(`Rewrite the materials of week${pl.rewrite.weeks.length > 1 ? 's' : ''} ${pl.rewrite.weeks.join(', ')}: ${pl.rewrite.instruction}`);
+  return out;
+}
+
+/** Which weeks a "write several weeks" run would write, and which it skips (and why). */
+function writePlan(doc: CourseDoc, weeks: number[] | null, includeWritten: boolean) {
+  const teaching = (doc.outline?.weeks ?? []).filter((w) => !w.finalWeek);
+  const first = Math.min(...teaching.map((w) => w.week));
+  const sampleOk = doc.content[first]?.state === 'APPROVED';
+  const chosen = teaching.filter((w) => !weeks || weeks.includes(w.week));
+  const out = chosen.map((w) => {
+    const cw = doc.content[w.week];
+    const skip = isRunning(doc, `content-${w.week}`) ? 'being written right now'
+      : cw?.state === 'APPROVED' && !includeWritten ? 'already approved'
+      : cw && Object.keys(cw.items).length && !includeWritten ? 'already written'
+      : w.week !== first && !sampleOk ? `week ${first} must be approved first (it is the example the other weeks follow)` : '';
+    return { week: w.week, title: w.title, items: w.items.filter((i) => isContentItem(i.type)).length, written: !!(cw && Object.keys(cw.items).length), skip };
+  });
+  return { first, sampleOk, weeks: out };
+}
+
+/** Write (or rewrite) several weeks one after another, in one run the lecturer can follow. */
+function startWriteWeeks(doc: CourseDoc, weeks: number[], instruction: string | undefined, includeWritten: boolean) {
+  requireApprovedOutline(doc);
+  if (doc.jobs.some((j) => j.state === 'running' && j.kind.startsWith('content'))) throw bad('Materials are being written right now. Wait until that has finished.');
+  const plan = writePlan(doc, weeks, includeWritten);
+  const todo = plan.weeks.filter((w) => !w.skip).map((w) => w.week);
+  if (!todo.length) throw bad(plan.weeks.map((w) => `Week ${w.week}: ${w.skip}`).join('. ') || 'There is no week to write.');
+  for (const n of todo) doc.content[n] = { ...(doc.content[n] ?? { items: {}, state: 'NOT_STARTED' }), queued: true, error: undefined };
+  const job = runJob(doc, { kind: 'content-all', label: `${instruction ? 'Rewriting' : 'Writing'} the materials of ${todo.length} week${todo.length > 1 ? 's' : ''}`, steps: todo.map((n) => `Week ${n}`) }, async (ctl) => {
+    const failed: string[] = [];
+    for (const [i, n] of todo.entries()) {
+      ctl.step(i);
+      doc.content[n].queued = false;
+      const sub = { step: () => undefined, note: (l: string) => ctl.note(`Week ${n}: ${l.charAt(0).toLowerCase()}${l.slice(1)}`) };
+      try { sub.note('Writing the items (0 of 1)'); await generateWeekContent(doc, n, sub, instruction); }
+      catch (e) { doc.content[n].state = 'FAILED'; doc.content[n].error = (e as Error).message; failed.push(`week ${n}`); }
+      save(doc);
+    }
+    if (failed.length) throw new Error(`These weeks could not be written: ${failed.join(', ')}. The others are done; write the missing weeks again.`);
+  }, () => { for (const n of todo) if (doc.content[n]?.queued) doc.content[n].queued = false; });
+  // one week's usual time, times the number of weeks
+  job.estimateSec = Math.round(estimateSec('content-1', 'Writing week # materials') * todo.length);
+  save(doc);
+}
+on('GET', '/api/courses/:id/content/write-all', async (p, req) => {
+  const doc = course(p.id); const q = new URL(req.url ?? '/', 'http://x').searchParams;
+  const plan = writePlan(doc, null, q.get('rewrite') === '1');
+  const n = plan.weeks.filter((w) => !w.skip);
+  const calls = n.reduce((s, w) => s + w.items + 1, 0);
+  const avg = doc.usage.llmCalls ? doc.usage.llmCostUsd / doc.usage.llmCalls : 0.002;
+  return { ...plan, perWeekSec: estimateSec('content-1', 'Writing week # materials'), textCalls: calls, costUsd: Math.round(calls * avg * 1000) / 1000 };
+});
+on('POST', '/api/courses/:id/content/write-all', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  startWriteWeeks(doc, Array.isArray(b.weeks) ? b.weeks.map(Number) : (doc.outline?.weeks ?? []).map((w) => w.week), b.instruction ? String(b.instruction).slice(0, 600) : undefined, b.rewrite === true);
+  return doc;
+});
+
 /** Edit any text of the blueprint directly (the lecturer's own words win; no AI call). */
 function applyDesignEdit(doc: CourseDoc, target: string, id: string, field: string, value: unknown) {
   const d = doc.design; if (!d) throw bad('There is no blueprint yet.');
@@ -289,6 +409,7 @@ on('POST', '/api/courses/:id/content/:week/generate', async (p) => {
   const doc = course(p.id); requireApprovedOutline(doc); const w = week(doc, p.week);
   if (w.finalWeek) throw bad('The final week has no materials to write.');
   busy(doc, `content-${w.week}`);
+  if (isRunning(doc, 'content-all')) throw bad('All weeks are being written right now, one after another. Wait until that run has finished.');
   const first = Math.min(...(doc.outline!.weeks.filter((x) => !x.finalWeek).map((x) => x.week)));
   if (w.week !== first && doc.content[first]?.state !== 'APPROVED') throw bad(`Approve week ${first} first. It is the example the other weeks follow.`);
   doc.content[w.week] = { ...(doc.content[w.week] ?? { items: {} }), state: 'GENERATING', error: undefined };
@@ -554,7 +675,7 @@ on('POST', '/api/courses/:id/videos/:vid/approve/:step', async (p) => {
   if (p.step === 'check') refreshHtml(doc, v);
   save(doc);
   // "Make it as soon as I approve" was chosen at set-up: this approval is the go-ahead for the paid steps
-  if (p.step === 'check' && v.setup?.autoMake && !isRunning(doc, `video-${v.id}`)) startMake(doc, v);
+  if (p.step === 'check' && v.setup?.autoMake && !isRunning(doc, `video-${v.id}`)) { try { startMake(doc, v); } catch (e) { v.error = (e as Error).message; save(doc); } }
   return doc;
 });
 on('POST', '/api/courses/:id/videos/:vid/make', async (p) => {
@@ -568,10 +689,13 @@ on('POST', '/api/courses/:id/videos/:vid/make', async (p) => {
 function startMake(doc: CourseDoc, v: VideoDoc) {
   v.error = undefined;
   const style = styleOf(doc, v);
+  // check before anything paid runs: a presenter whose clips are not on this server would fail at the very end
+  if (style.presenter !== 'none' && !presenterAvailable(style.presenter)) throw bad(`${PRESENTERS[style.presenter]?.name ?? 'The presenter'} cannot appear in videos made on this server (the presenter's video clips are not here). Open the Presenter tab and choose “No presenter”, then make the video again. Nothing was paid for.`);
   if (style.voice.kind === 'custom' && !customVoices().some((c) => c.id === style.voice.id)) throw bad('The chosen voice is not in the voice library any more. Choose another voice.');
   const labels = { slides: style.mode === 'html' ? 'Lay out the designed slides' : 'Make the slide pictures', voice: 'Record the voice and subtitles', assemble: 'Draw and put the video together' };
   const todo = ['slides', 'voice', 'assemble'] as const;
   runJob(doc, { kind: `video-${v.id}`, label: `Video ${v.id.slice(1)}: making the video`, steps: todo.map((t) => labels[t]) }, async (ctl) => {
+    await mediaReady(); // after a restart, earlier slides and voice may still be coming back from storage
     for (const [i, s] of todo.entries()) {
       ctl.step(i); v.steps[s] = 'RUNNING'; save(doc);
       if (s === 'slides') await makeVisuals(doc, v, ctl);
@@ -730,7 +854,13 @@ on('POST', '/api/courses/:id/assistant', async (p, req) => {
   const weekM = eff.match(/^(?:outline|content)\/week\/(\d+)$/) ?? eff.match(/^quiz\/(\d+)$/);
   const bpM = eff.match(/^blueprint(?:\/(\w+)\/?(.*))?$/);
   const asText = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
-  if (s?.value && itemM && s.field === 'rewrite') {
+  if (s?.value && s.field === 'course' && !itemM && !slideM && !weekM && !bpM) {
+    try {
+      const pl = typeof s.value === 'string' ? JSON.parse(s.value) : s.value;
+      const lines = describeCoursePlan(doc, pl);
+      if (lines.length) { msg.suggestion = { field: 'Course-wide change', before: `${doc.outline?.weeks.length ?? 0} weeks`, after: lines.join('\n'), why: s.why ?? '', status: 'proposed', patch: { kind: 'course' } }; (msg as { planJson?: string }).planJson = JSON.stringify(pl); }
+    } catch { /* not a usable plan */ }
+  } else if (s?.value && itemM && s.field === 'rewrite') {
     const f = findItem(doc, itemM[1]);
     if (f && doc.content[f.week.week]?.items[f.item.key]) msg.suggestion = { field: `Rewrite “${f.item.title}”`, before: 'The material as it is now', after: asText(s.value), why: s.why ?? '', status: 'proposed', patch: { kind: 'item_rewrite', key: f.item.key } };
   } else if (s?.value && weekM && (s.field === 'rewrite' || s.field === 'plan')) {
@@ -795,24 +925,15 @@ on('POST', '/api/courses/:id/assistant/:msg/:action', async (p) => {
       (msg2) => { doc.content[w.week].state = 'FAILED'; doc.content[w.week].error = msg2; });
   } else if (pt.kind === 'week') {
     const w = week(doc, String(pt.week)); const pl = JSON.parse((m as { planJson?: string }).planJson ?? '{}');
-    const OK_TYPES = ['reading_material', 'glossary', 'video_lecture', 'guided_activity', 'interactive_poll', 'discussion_forum'];
-    editOutline(doc, `Applied the assistant's plan for week ${w.week}`, undefined, () => {
-      if (pl.title) w.title = String(pl.title); if (pl.question) w.question = String(pl.question);
-      const gone = new Set<string>((pl.remove ?? []).filter((k: string) => { const it = w.items.find((i) => i.key === k); return it && !['reading_material', 'interactive_quiz'].includes(it.type); }));
-      w.items = w.items.filter((i) => !gone.has(i.key));
-      doc.videos = doc.videos.filter((v) => !gone.has(v.itemKey));
-      for (const e of pl.edit ?? []) { const it = w.items.find((i) => i.key === e.key); if (!it) continue; if (e.title) it.title = String(e.title); if (e.description) it.description = String(e.description); }
-      for (const a of pl.add ?? []) {
-        if (!OK_TYPES.includes(a.type)) continue;
-        const videos = w.items.filter((i) => i.type === 'video_lecture').length;
-        if (a.type === 'video_lecture' && videos >= doc.profile.videosPerWeek) continue;
-        if (a.type !== 'video_lecture' && w.items.some((i) => i.type === a.type)) continue;
-        const key = a.type === 'video_lecture' ? `${w.week}.2${String.fromCharCode(65 + videos)}` : `${w.week}.${w.items.length + 1}x${uid(2)}`;
-        w.items.push({ key, type: a.type, title: String(a.title ?? 'New item'), minutes: 30, points: 0, bloom: 'Understand', cpmk: doc.design?.cpmk[0]?.id ?? '', mainCompetency: w.competencies[0] ?? '', alsoCompetencies: [], outcomes: [], description: String(a.description ?? ''), why: a.why ? String(a.why) : undefined, sources: [] });
-      }
-      fitBudget(w.items, w.budget);
-    });
+    editOutline(doc, `Applied the assistant's plan for week ${w.week}`, undefined, () => applyWeekPlan(doc, w, pl));
     ensureVideos(doc);
+  } else if (pt.kind === 'course') {
+    const pl = JSON.parse((m as { planJson?: string }).planJson ?? '{}');
+    const plans = (Array.isArray(pl.weeks) ? pl.weeks : []).map((x: { week: number }) => ({ w: doc.outline?.weeks.find((y) => y.week === Number(x.week) && !y.finalWeek), x })).filter((p: { w?: unknown }) => p.w);
+    if (plans.length) { editOutline(doc, `Applied the assistant's course-wide change (${plans.length} week${plans.length > 1 ? 's' : ''})`, undefined, () => { for (const p of plans) applyWeekPlan(doc, p.w, p.x); }); ensureVideos(doc); }
+    for (const e of Array.isArray(pl.blueprint) ? pl.blueprint : []) { try { applyDesignEdit(doc, String(e.target), String(e.id ?? ''), String(e.field), e.value); } catch { /* a part that no longer exists is skipped */ } }
+    const rw = pl.rewrite && Array.isArray(pl.rewrite.weeks) && pl.rewrite.instruction ? pl.rewrite : null;
+    if (rw) startWriteWeeks(doc, rw.weeks.map(Number), String(rw.instruction), true);
   } else if (pt.kind === 'design') {
     applyDesignEdit(doc, pt.target, pt.id, pt.field, m.suggestion.after);
   } else if (pt.kind === 'item') {
@@ -913,6 +1034,7 @@ const server = createServer(async (req, res) => {
       const [, , id, ...rest] = url.pathname.split('/');
       const base = resolve(filesDir(id));
       const file = resolve(normalize(join(base, decodeURIComponent(rest.join('/')))));
+      if (file.startsWith(base) && !existsSync(file)) await fetchIfMissing(file); // still coming back from storage
       if (!file.startsWith(base) || !existsSync(file) || !statSync(file).isFile()) throw new HttpError(404, 'File not found.');
       return serveFile(req, res, file);
     }
@@ -938,7 +1060,12 @@ const server = createServer(async (req, res) => {
   }
 });
 
+// Durable storage first: a host that wiped its disk gets the courses back before the first request.
+try { await restore(); } catch (e) { console.error('[storage] restore failed; starting with what is on disk:', (e as Error).message); storageStatus.lastError = (e as Error).message; }
+console.log(`[storage] ${loadDocs()} course(s) loaded · ${bucketOn ? 'mirrored to the storage bucket' : durable ? 'local disk' : 'TEMPORARY disk: courses are lost when the server restarts (set RACIKILMU_S3_* or a persistent disk)'}`);
 warmPresenters();
+// a host restart or deploy sends SIGTERM: finish uploading the last changes to storage first (at most 20 s)
+for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { console.log(`[storage] ${sig}: saving the last changes`); Promise.race([flush(), new Promise((r) => setTimeout(r, 20_000))]).finally(() => process.exit(0)); });
 server.on('error', (e: NodeJS.ErrnoException) => {
   if (e.code !== 'EADDRINUSE') throw e;
   console.error(`\nPort ${SETTINGS.port} is already in use: RacikIlmu is probably already running in another window.\nClose that window (or press Ctrl+C there) and start again, or set RACIKILMU_PORT to a free port.\n`);

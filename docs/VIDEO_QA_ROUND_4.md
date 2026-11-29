@@ -169,3 +169,12 @@ All four looks were re-checked on every worked-example scene, at the start and a
   - **Full render:** a complete video render with the new looks.
   - **AI design pass:** whether the retried design pass always reaches the rules; the better of the tries is kept either way.
   - **Dollar prices** for voice and pictures; this needs `RACIKILMU_PRICE_*`.
+
+## 7. Hosted-copy fixes in the video files (other session, 2026-11-30; see docs/QA_REPORT_5_HOSTED.md)
+
+- `server/video.ts`: low-memory ffmpeg mode (`RACIKILMU_LOW_MEMORY=1` / `RACIKILMU_FFMPEG_THREADS`). It sets one thread per input, an encoder look-ahead of 10 frames with one reference frame, and "veryfast" instead of "medium". Measured on the final pass: 578 MB down to 238 MB. Also `RACIKILMU_FF_BENCH=1`, which logs each ffmpeg peak; and `ffArgs` is exported for a unit check.
+- `server/slides_html.ts`: Chromium low-memory flags when `RACIKILMU_LOW_MEMORY=1`.
+- `server/library.ts`: `presenterAvailable()`; the library lists `available` per presenter.
+- `server/index.ts` `startMake`: refuses a presenter whose clips are not on the server before any paid step. With "make right after approval", the error goes to `v.error`.
+- `src/pages/course/video/Start.tsx` and `Inspector.tsx`: unavailable presenters show "Not on this server" and are disabled. Set-up switches to "No presenter" (the hook sits above the early return).
+- `startMake` waits for `mediaReady()`, so slides and voice restored from storage are back first.

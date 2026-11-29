@@ -8,14 +8,14 @@ import { File as FileIcon, FolderOpen, FolderUp, Trash2, Upload as UploadIcon } 
 import { api } from '../../store/app';
 
 export interface Picked { file: File; path: string }
-export interface UploadConfig { localFolders: boolean; maxFileMb: number; maxUploadMb: number }
+export interface UploadConfig { localFolders: boolean; maxFileMb: number; maxUploadMb: number; durable?: boolean; bucket?: boolean }
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '__pycache__', '_to_delete']);
 const skip = (path: string) => path.split('/').some((p, i, a) => p.startsWith('.') || p.startsWith('~$') || (i < a.length - 1 && SKIP_DIRS.has(p)));
 export const fmtBytes = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e8 ? 0 : 1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
 
 let config: Promise<UploadConfig> | null = null;
-export const uploadConfig = () => (config ??= api<UploadConfig>('GET', '/config').catch(() => ({ localFolders: false, maxFileMb: 300, maxUploadMb: 3000 })));
+export const uploadConfig = () => (config ??= api<UploadConfig>('GET', '/config').catch(() => ({ localFolders: false, maxFileMb: 300, maxUploadMb: 3000, durable: true })));
 export function useUploadConfig() {
   const [c, setC] = useState<UploadConfig | null>(null);
   useEffect(() => { uploadConfig().then(setC); }, []);
@@ -47,8 +47,17 @@ export function FilePicker({ value, onChange, maxFileMb, compact }: { value: Pic
   const [over, setOver] = useState(false);
   useEffect(() => { folderRef.current?.setAttribute('webkitdirectory', ''); folderRef.current?.setAttribute('directory', ''); }, []);
   const add = (xs: Picked[]) => {
-    const seen = new Set(value.map((p) => p.path));
-    onChange([...value, ...xs.filter((p) => !skip(p.path) && !seen.has(p.path))]);
+    // the same file chosen twice is added once; two different files with the same name both stay ("name (2).md")
+    const seen = new Map(value.map((p) => [p.path, p.file] as const));
+    const out = [...value];
+    for (const p of xs.filter((x) => !skip(x.path))) {
+      const same = seen.get(p.path);
+      if (same && same.size === p.file.size && same.lastModified === p.file.lastModified) continue;
+      let path = p.path;
+      for (let k = 2; seen.has(path); k++) path = p.path.replace(/(\.[^./]+)?$/, (ext) => ` (${k})${ext}`);
+      seen.set(path, p.file); out.push({ ...p, path });
+    }
+    onChange(out);
   };
   const drop = async (e: DragEvent) => { e.preventDefault(); setOver(false); add(await fromDrop(e.dataTransfer)); };
   const total = value.reduce((s, p) => s + p.file.size, 0);

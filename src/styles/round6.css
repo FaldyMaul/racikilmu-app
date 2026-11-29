@@ -1,0 +1,59 @@
+/* ===== Round 6: floating assistant character, course recovery, storage note, write-all ===== */
+
+/* the assistant character (bottom right) and its chat window */
+.assist-fab { position: fixed; right: 1.25rem; bottom: 1.25rem; z-index: 45; display: grid; place-items: center; width: 4.25rem; height: 4.25rem; padding: 0; border: 0; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1px rgb(18 35 89 / .08), 0 0.625rem 1.75rem rgb(18 35 89 / .22); cursor: pointer; transition: transform .18s ease, box-shadow .18s ease; }
+.assist-fab:hover { transform: translateY(-2px) scale(1.03); box-shadow: 0 0 0 1px rgb(18 35 89 / .1), 0 0.875rem 2.125rem rgb(18 35 89 / .28); }
+.assist-fab:focus-visible { outline: 3px solid var(--c-focus); outline-offset: 3px; }
+.assist-fab-tip { position: absolute; right: calc(100% + 0.625rem); top: 50%; transform: translateY(-50%); padding: 0.375rem 0.625rem; border-radius: 0.625rem; background: var(--c-ink); color: #fff; font-size: 0.8125rem; font-weight: 700; white-space: nowrap; opacity: 0; pointer-events: none; transition: opacity .15s; }
+.assist-fab:hover .assist-fab-tip, .assist-fab:focus-visible .assist-fab-tip { opacity: 1; }
+.assist-fab-x { position: absolute; right: -2px; top: -2px; display: grid; place-items: center; width: 1.375rem; height: 1.375rem; border-radius: 50%; background: var(--c-ink); color: #fff; }
+.assist-fab-x svg { width: 0.8125rem; height: 0.8125rem; }
+.assist-fab-dot { position: absolute; right: 0.25rem; top: 0.25rem; width: 0.875rem; height: 0.875rem; border-radius: 50%; background: #F68D55; box-shadow: 0 0 0 3px #fff; }
+.assist-pop { position: fixed; right: 1.25rem; bottom: 6.25rem; z-index: 44; width: min(26.875rem, calc(100vw - 2.5rem)); height: min(42.5rem, calc(100dvh - 9.375rem)); border-radius: 1.125rem; background: var(--c-surface); box-shadow: 0 0 0 1px rgb(18 35 89 / .08), 0 1.5rem 3.75rem rgb(18 35 89 / .28); overflow: hidden; display: flex; }
+.assist-pop > .copilot { flex: 1; min-width: 0; height: 100%; }
+@media (max-width: 640px) { .assist-pop { right: 0.5rem; left: 0.5rem; width: auto; bottom: 5.75rem; height: calc(100dvh - 10rem); } .assist-fab { right: 0.75rem; bottom: 0.75rem; } }
+/* room at the end of every page so the character never hides the last lines */
+.course-main > .page, .course-main > .board-page { padding-bottom: 6.875rem; }
+
+/* the character */
+.mascot { display: block; overflow: visible; }
+.mascot-eyes { transform-origin: 32px 29px; animation: mascot-blink 5s infinite; }
+.mascot-spark { transform-origin: 32px 6.5008px; animation: mascot-spark 2.4s ease-in-out infinite; }
+.mascot--talk .mascot-mouth { animation: mascot-talk .5s ease-in-out infinite alternate; transform-origin: 32px 37px; }
+@keyframes mascot-blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+@keyframes mascot-spark { 0%, 100% { transform: scale(1) rotate(0); } 50% { transform: scale(1.25) rotate(20deg); } }
+@keyframes mascot-talk { from { transform: scaleY(1); } to { transform: scaleY(1.6); } }
+@media (prefers-reduced-motion: reduce) { .mascot-eyes, .mascot-spark, .mascot--talk .mascot-mouth { animation: none; } }
+
+/* a course the server lost */
+.lost { display: grid; place-items: center; min-height: calc(100dvh - var(--topbar-h)); padding: 1.5rem; }
+.lost-card { width: min(40rem, 100%); padding: 1.75rem; display: grid; gap: 0.875rem; justify-items: start; }
+.lost-card h1 { margin: 0; font-size: 1.5rem; color: var(--c-ink); }
+.lost-card p { margin: 0; }
+.lost-ic { display: grid; place-items: center; width: 3.25rem; height: 3.25rem; border-radius: 0.875rem; background: var(--c-warning-soft, #FFF4E5); color: #B45309; }
+.lost-ic svg { width: 1.625rem; height: 1.625rem; }
+.lost-copy { display: flex; align-items: center; gap: 0.875rem; width: 100%; padding: 0.875rem 1rem; border-radius: 0.75rem; background: var(--c-surface-2); }
+.lost-copy .grow { display: grid; gap: 2px; min-width: 0; }
+.lost-copy strong { color: var(--c-ink); }
+.lost-what { font-size: 0.8125rem; line-height: 1.5; }
+.copies { padding: 1.125rem 1.25rem; margin-bottom: 1.5rem; display: grid; gap: 0.625rem; box-shadow: inset 0 0 0 1.5px rgb(180 83 9 / .35), var(--shadow-1); }
+.copies h2 { margin: 0; font-size: 1.125rem; color: var(--c-ink); }
+.copies-ic { width: 1.25rem; height: 1.25rem; color: #B45309; }
+.copies p { margin: 0; }
+.copies ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.375rem; }
+.copies li { display: flex; align-items: center; gap: 0.75rem; padding: 0.625rem 0.75rem; border-radius: 0.625rem; background: var(--c-surface-2); }
+.copies li .grow { display: grid; gap: 2px; min-width: 0; }
+.copies li .muted { font-size: 0.75rem; }
+.storage-note { display: flex; align-items: flex-start; gap: 0.625rem; padding: 0.5rem 1rem; background: #FFF4E5; border-bottom: 1px solid #F5D7A9; font-size: 0.8125rem; line-height: 1.45; color: #6B3E0A; }
+.storage-note > svg { width: 1rem; height: 1rem; flex: none; margin-top: 2px; color: #B45309; }
+.storage-note > span { flex: 1; }
+
+/* write all weeks */
+.allweeks { display: grid; gap: 0.75rem; }
+.allweeks-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.375rem; max-height: 17.5rem; overflow: auto; }
+.allweeks-list li { display: flex; align-items: center; gap: 0.625rem; padding: 0.5rem 0.75rem; border-radius: 0.625rem; background: var(--c-surface-2); font-size: 0.8438rem; }
+.allweeks-list li[data-skip] { opacity: .7; }
+.allweeks-list li .grow { min-width: 0; }
+.allweeks-sum { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.allweeks-sum .chip { height: 1.75rem; font-size: 0.8125rem; }
+.queued-dot { width: 0.625rem; height: 0.625rem; border-radius: 50%; border: 2px dashed var(--c-text-3); }

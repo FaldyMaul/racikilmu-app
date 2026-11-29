@@ -655,6 +655,13 @@ export function designPart(doc: CourseDoc, target: string, id: string): { label:
 /** Which week a question is about when the lecturer names one ("edit full week 7 content", "minggu 3"). */
 export const weekInText = (text: string) => { const m = text.match(/\b(?:week|minggu|pekan)\s*(?:ke[- ]?)?(\d{1,2})\b/i); return m ? Number(m[1]) : null; };
 
+/** The last messages of the conversation (before the new question), so follow-ups like "do it" or "and week 3?" make sense. */
+function history(doc: CourseDoc) {
+  const xs = doc.assistant.slice(0, -1).slice(-10);
+  if (!xs.length) return '';
+  return `CONVERSATION SO FAR (oldest first):\n${xs.map((m) => `${m.role === 'user' ? 'Lecturer' : 'You'} [about: ${m.scopeLabel}]: ${cut(m.text.replace(/\s+/g, ' '), 500)}${m.suggestion ? ` (you suggested a change to ${m.suggestion.field}; it was ${m.suggestion.status})` : ''}`).join('\n')}\n\n`;
+}
+
 export async function assistantReply(doc: CourseDoc, scope: string, text: string) {
   // A question that names a week is about that week, unless something smaller (an item, a slide) is selected.
   const named = weekInText(text);
@@ -720,17 +727,25 @@ Current theme: ${JSON.stringify(st?.theme ?? { system: 'atelier', palette: 'navy
   } else if (scope === 'final') {
     context += `\nFinal assessment (${doc.profile.finalPct} points): ${doc.final.branches.map((b) => `${b.label} ${b.selected ? `${b.points} pts, ${b.state}` : 'switched off'}${b.outcomes?.length ? `; outcomes: ${b.outcomes.join(' / ')}` : ''}`).join('; ')}`;
   } else if (doc.outline) {
-    context += `\nWeeks: ${doc.outline.weeks.map((w) => `${w.week}. ${w.title}`).join('; ')}`;
+    const d = doc.design;
+    if (d) context += `\nBlueprint competencies: ${d.competencies.map((c) => `[${c.id}] ${c.title} (${c.weight}%): ${c.subs.map((s) => `[${s.id}] ${s.title}`).join(', ')}`).join(' | ')}`;
+    context += `\nWEEKS (${doc.outline.approved ? `outline approved as version ${doc.outline.approved.version}` : 'outline not approved yet'}):\n${doc.outline.weeks.map((w) => `Week ${w.week}${w.finalWeek ? ' (final assessment only)' : ''}: "${w.title}" — question: ${w.question}. Materials: ${doc.content[w.week]?.state ?? 'not written'}.\n${w.items.map((i) => `  - key ${i.key} | ${i.type} | "${i.title}"`).join('\n')}`).join('\n')}`;
+    context += `\nVideos: ${doc.videos.length} (${doc.videos.filter((v) => v.videoUrl).length} made).`;
+    canSuggest = `You may suggest ONE course-wide change that does what the lecturer asks, in field "course". Its value is a JSON object as text with only the parts that change:
+{"weeks": [{"week": 3, "title": "...", "question": "...", "remove": ["item keys"], "add": [{"type": one of reading_material|glossary|video_lecture|guided_activity|interactive_poll|discussion_forum, "title": "...", "description": "...", "why": "..."}], "edit": [{"key": "...", "title": "...", "description": "..."}]}],
+ "rewrite": {"weeks": [1, 2, 3], "instruction": "a clear instruction for rewriting all written materials of these weeks, in the lecturer's words"},
+ "blueprint": [{"target": "summary" | "competency" | "sub", "id": "the id in square brackets", "field": "title" | "description" | "indicator" | "text", "value": "the full new text"}]}
+Use "rewrite" when the lecturer wants the content of the materials changed (simpler, shorter, more examples, another language level); list every week it applies to (all teaching weeks for "the whole course"). Use "weeks" for changes to the plan (titles, questions, which items a week has). Never remove the reading or the quiz of a week. Do not invent facts.`;
   }
   const j = await llmJson<{ reply: string; suggestion?: { field: string; index?: number; value: string; why: string } | null }>(doc, {
     system: system(doc, 'the lecturer’s assistant'),
-    prompt: `The lecturer asks: "${text}"
-Answer in the same language as the lecturer's question (an Indonesian question gets an Indonesian answer), at most 120 words, concrete, no jargon. ${canSuggest || 'Do not suggest edits.'}
+    prompt: `${history(doc)}The lecturer asks now: "${text}"
+Answer in the same language as the lecturer's question (an Indonesian question gets an Indonesian answer), at most 120 words, concrete, no jargon. The last week of the course (week ${doc.weeksCount}) holds only the final assessment by design: never call it weak for having no lessons and never suggest adding lessons, readings or other learning items to it; when judging or changing "a week", consider weeks 1 to ${doc.weeksCount - 1}. Use the conversation so far: "yes", "do it" or "apply that" refer to your last proposal; make the change as a suggestion again if it is not applied yet. When the lecturer asks for a change you can make, make it as a suggestion instead of describing steps. ${canSuggest || 'Do not suggest edits.'}
 Return JSON: {"reply": "...", "suggestion": ${canSuggest ? '{"field": "...", "index": 0, "value": "the full new text", "why": "one sentence"} or null' : 'null'}}
 
 WHAT THE LECTURER SELECTED:
 ${context}`,
-    maxTokens: 1500, temperature: 0.3,
+    maxTokens: 3500, temperature: 0.3,
   });
   return { ...j, scope };
 }

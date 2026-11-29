@@ -101,6 +101,8 @@ export interface ContentWeek {
   review?: { summary: string; findings: Finding[] };
   approvedAt?: string;
   error?: string;
+  /** waiting in line in a "write several weeks" run */
+  queued?: boolean;
 }
 
 export type VideoStep = 'storyboard' | 'check' | 'slides' | 'voice' | 'assemble' | 'approve';
@@ -302,6 +304,7 @@ export interface AssistantMessage {
     status: 'proposed' | 'applied' | 'dismissed';
     patch: { kind: 'item'; key: string; field: 'title' | 'description' | 'outcome'; index?: number } | { kind: 'slide'; video: string; n: number; field: 'narration' | 'title' | 'bullets' | 'design' } | { kind: 'video'; video: string; field: 'theme' }
       | { kind: 'week'; week: number; field: 'rewrite' | 'plan' }
+      | { kind: 'course' }
       | { kind: 'item_rewrite'; key: string }
       | { kind: 'design'; target: 'competency' | 'sub' | 'clo' | 'cpmk' | 'rule' | 'summary'; id: string; field: string };
   };

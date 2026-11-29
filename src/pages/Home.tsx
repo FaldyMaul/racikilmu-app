@@ -8,6 +8,8 @@ import { api, useApp } from '../store/app';
 import { STEPS } from '../../shared/journey.ts';
 import { STEP_ICON, fmtDate } from '../domain/pipeline';
 import type { CourseSummary } from '../../shared/course.ts';
+import { BrowserCopies } from '../components/shell/Recover';
+import { dropBackup } from '../store/backup';
 
 export function Home() {
   const { courses, loadCourses, toast } = useApp();
@@ -20,6 +22,7 @@ export function Home() {
         lead="Build an eight-week course in eight guided steps. The assistant drafts; you check and approve each step."
         actions={<Link to="/new" className="btn btn--accent btn--lg"><Plus />Start a new course</Link>} />
 
+      <BrowserCopies serverIds={courses ? courses.map((c) => c.id) : null} onRestored={loadCourses} />
       <section aria-labelledby="courses-h">
         <div className="section-head"><h2 id="courses-h">My courses</h2>{courses && <p>{courses.length} course{courses.length === 1 ? '' : 's'}</p>}</div>
         {courses === null ? <div className="route-loading" style={{ minHeight: 200 }} aria-busy="true" /> : courses.length === 0 ? (
@@ -68,7 +71,7 @@ export function Home() {
       </section>
 
       <Modal open={!!del} onClose={() => setDel(null)} title={`Delete “${del?.title}”?`}
-        footer={<><button className="btn btn--ghost" onClick={() => setDel(null)}>Keep it</button><button className="btn btn--danger" onClick={async () => { if (!del) return; try { await api('DELETE', `/courses/${del.id}`); toast('Course deleted', 'success'); loadCourses(); } catch (e) { toast((e as Error).message, 'error'); } setDel(null); }}><Trash2 />Delete course</button></>}>
+        footer={<><button className="btn btn--ghost" onClick={() => setDel(null)}>Keep it</button><button className="btn btn--danger" onClick={async () => { if (!del) return; try { await api('DELETE', `/courses/${del.id}`); await dropBackup(del.id); toast('Course deleted', 'success'); loadCourses(); } catch (e) { toast((e as Error).message, 'error'); } setDel(null); }}><Trash2 />Delete course</button></>}>
         <p className="secondary">Everything the assistant made for this course (texts, slides, voice, videos) is removed. Your original reference folders are not touched.</p>
       </Modal>
     </Page>

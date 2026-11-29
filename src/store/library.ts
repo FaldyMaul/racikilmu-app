@@ -4,7 +4,7 @@ import type { AssetDoc, PresenterId } from '../../shared/course.ts';
 import { api } from './app';
 
 export interface LibPose { id: string; label: string; state: 'ready' | 'working' | 'failed' | 'missing'; still?: string; clip?: string }
-export interface LibPresenter { id: PresenterId; name: string; title: string; voiceId: string; poses: LibPose[] }
+export interface LibPresenter { id: PresenterId; name: string; title: string; voiceId: string; poses: LibPose[]; available?: boolean }
 export interface LibVoice { kind: 'preset' | 'generic' | 'custom'; id: string; label: string; tone?: string; presenter?: PresenterId; previewUrl?: string }
 export interface Library {
   presenters: LibPresenter[];

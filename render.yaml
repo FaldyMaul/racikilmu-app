@@ -23,3 +23,15 @@ services:
         sync: false
       - key: RACIKILMU_PRICE_IMAGE
         sync: false
+      # Keep courses safe: the free plan's disk is wiped on every restart and deploy.
+      # Fill these in Render (Environment) with an S3-compatible bucket, e.g. Cloudflare R2 (see README, "Keep courses safe").
+      - key: RACIKILMU_S3_BUCKET
+        sync: false
+      - key: RACIKILMU_S3_ENDPOINT
+        sync: false
+      - key: RACIKILMU_S3_ACCESS_KEY_ID
+        sync: false
+      - key: RACIKILMU_S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: RACIKILMU_S3_REGION
+        value: "auto"
