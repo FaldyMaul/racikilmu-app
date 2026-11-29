@@ -1,0 +1,948 @@
+/**
+ * RacikIlmu local server. Runs on http://localhost:5180; the Vite dev server
+ * proxies /api and /files to it. Start with `npm run dev` (both) or `npm run server`.
+ */
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createReadStream, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { extname, join, normalize, resolve } from 'node:path';
+import type { CourseDoc, CustomVoice, FinalKind, Item, ItemType, PresenterId, Slide, VideoDoc, VideoStyle } from '../shared/course.ts';
+import { journey, nextStep, STEPS } from '../shared/journey.ts';
+import { createDoc, deleteDoc, filesDir, fileUrl, getDoc, isRunning, listDocs, runJob, save, courseDir } from './store.ts';
+import { scanSources } from './admission.ts';
+import { assistantReply, designPart, findItem, fitBudget, generateDesign, generateFinalBranch, generateOutline, generateQuiz, generateWeekContent, contentChecks, outlineChecks, outlineHash, quizChecks, rewriteItem, syncFinalWeek, FINAL_DEFAULTS } from './pipeline.ts';
+import { citeable } from '../shared/course.ts';
+import { DEFAULT_THEME } from '../shared/themes.ts';
+import { planFromSetup, planVideo } from './video.ts';
+import { applyDesign, assemble, designSlides, ensureVideos, prepareVideoDocs, invalidateRender, makeStoryboard, makeVisuals, makeVoice, recommendAvatars, resetFrom, storyboardChecks, styleOf, writeHtml } from './video.ts';
+import { LIB_DIR, PRESENTERS, PREVIEW_TEXT, addCustomVoice, assetSize, customVoices, libraryInfo, prepareCloneAudio, voicePreview, warmPresenters } from './library.ts';
+import { cloneVoice } from './fal.ts';
+import { extractFrameworks, importPacks } from './frameworks.ts';
+import { makeCaseSim } from './video.ts';
+import { DESIGN_SYSTEMS_IDS, PALETTE_IDS } from './theme_ids.ts';
+import { buildExports } from './export.ts';
+import { APP_DIR, ENV, SETTINGS, now, uid } from './util.ts';
+import { LOCAL_FOLDERS, MAX_FILE_MB, MAX_UPLOAD_MB, UploadError, adoptUpload, newUpload, receiveFile, referencesDir, removeReference } from './uploads.ts';
+
+class HttpError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
+const bad = (msg: string) => new HttpError(400, msg);
+
+/* ------------------------------ helpers ------------------------------ */
+
+async function body(req: IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  for await (const c of req) chunks.push(c as Buffer);
+  const t = Buffer.concat(chunks).toString('utf8');
+  if (!t) return {};
+  try { return JSON.parse(t); } catch { throw bad('The request was not valid JSON.'); }
+}
+const send = (res: ServerResponse, status: number, data: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(data)); };
+
+function course(id: string): CourseDoc {
+  const d = getDoc(id);
+  if (!d) throw new HttpError(404, 'This course does not exist.');
+  return d;
+}
+function week(doc: CourseDoc, n: string) {
+  const w = doc.outline?.weeks.find((x) => x.week === Number(n));
+  if (!w) throw bad(`Week ${n} is not in the outline.`);
+  return w;
+}
+function requireApprovedOutline(doc: CourseDoc) { if (!doc.outline?.approved) throw bad('Approve the outline first (step 4).'); }
+function busy(doc: CourseDoc, kind: string) { if (isRunning(doc, kind)) throw bad('This is already running. Wait for it to finish.'); }
+
+/** Outline edits: remember the previous state for undo and record the change. */
+function editOutline(doc: CourseDoc, text: string, itemKey: string | undefined, fn: () => void) {
+  const o = doc.outline; if (!o) throw bad('There is no outline yet.');
+  o.history = [...o.history.slice(-19), JSON.stringify(o.weeks)];
+  fn();
+  if (o.approved) { o.changes.push({ id: uid(4), at: now(), text, itemKey }); o.draft += 1; }
+  save(doc);
+}
+
+const summary = (d: CourseDoc) => {
+  const j = journey(d);
+  return { id: d.id, title: d.title, code: d.code, sks: d.sks, weeksCount: d.weeksCount, language: d.language, updatedAt: d.updatedAt, stepsDone: STEPS.filter((s) => j[s.id].state === 'done').length, nextStep: nextStep(d).title };
+};
+
+
+/**
+ * Give slides new numbers after adding, removing or moving one. Files are named by number
+ * (slide_03.png, voice_03.mp3), so they are renamed in two passes to avoid clashes.
+ */
+function renumber(doc: CourseDoc, v: VideoDoc, order: Slide[]) {
+  const dir = join(filesDir(doc.id), 'videos', v.id);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const kinds = [['slide_', '.png'], ['voice_', '.mp3']] as const;
+  // files of removed slides go first, so their numbers can be reused
+  const kept = new Set(order);
+  for (const r of v.slides.filter((x) => !kept.has(x))) for (const [pre, ext] of kinds) rmSync(join(dir, `${pre}${pad(r.n)}${ext}`), { force: true });
+  const moves: [string, string][] = [];
+  order.forEach((s, i) => { if (s.n && s.n !== i + 1) for (const [pre, ext] of kinds) moves.push([join(dir, `${pre}${pad(s.n)}${ext}`), join(dir, `${pre}${pad(i + 1)}${ext}`)]); });
+  const live = moves.filter(([a]) => existsSync(a));
+  live.forEach(([a], k) => renameSync(a, `${a}.mv${k}`));
+  live.forEach(([a, b], k) => renameSync(`${a}.mv${k}`, b));
+  order.forEach((s, i) => {
+    const old = s.n; s.n = i + 1;
+    if (old && old !== s.n) {
+      if (s.imageUrl) s.imageUrl = `${fileUrl(doc.id, `videos/${v.id}/slide_${pad(s.n)}.png`)}?t=${Date.now()}`;
+      if (s.audioUrl) s.audioUrl = `${fileUrl(doc.id, `videos/${v.id}/voice_${pad(s.n)}.mp3`)}?t=${Date.now()}`;
+    }
+  });
+  v.slides = order;
+}
+
+/* ------------------------------- routes ------------------------------- */
+
+type Handler = (p: Record<string, string>, req: IncomingMessage) => Promise<unknown>;
+const routes: { method: string; re: RegExp; keys: string[]; fn: Handler }[] = [];
+function on(method: string, path: string, fn: Handler) {
+  const keys: string[] = [];
+  const re = new RegExp(`^${path.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; })}$`);
+  routes.push({ method, re, keys, fn });
+}
+
+on('GET', '/api/health', async () => ({ ok: true, llm: SETTINGS.llmModel, falKey: Boolean(ENV.FAL_KEY) }));
+on('GET', '/api/courses', async () => listDocs().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).map(summary));
+
+/* uploads: the website way to give the assistant your files */
+on('GET', '/api/config', async () => ({ localFolders: LOCAL_FOLDERS, maxFileMb: MAX_FILE_MB, maxUploadMb: MAX_UPLOAD_MB }));
+on('POST', '/api/uploads', async () => ({ id: newUpload() }));
+on('PUT', '/api/uploads/:id/file', async (p, req) => {
+  const rel = new URL(req.url ?? '/', 'http://x').searchParams.get('path') ?? '';
+  try { return await receiveFile(p.id, rel, req); } catch (e) { if (e instanceof UploadError) throw bad(e.message); throw e; }
+});
+/** Add uploaded files to a course (they join its own "Uploaded files" folder), then read everything again. */
+on('POST', '/api/courses/:id/references', async (p, req) => {
+  const doc = course(p.id); const b = await body(req); busy(doc, 'scan');
+  const dest = referencesDir(doc.id);
+  let n = 0; try { n = adoptUpload(String(b.upload ?? ''), dest); } catch (e) { if (e instanceof UploadError) throw bad(e.message); throw e; }
+  if (!doc.roots.includes(dest)) doc.roots.push(dest);
+  doc.uploadRoot = dest;
+  doc.decisions = doc.decisions.filter((d) => d.gate !== 'sources');
+  runJob(doc, { kind: 'scan', label: `Reading your files (${n} added)`, steps: ['List the files', 'Read each file', 'Look for missing items'] }, async (ctl) => {
+    ctl.step(1); await scanSources(doc, (name) => ctl.note(`Reading “${name}”`)); importPacks(doc); ctl.step(2);
+  });
+  return doc;
+});
+on('DELETE', '/api/courses/:id/references', async (p, req) => {
+  const doc = course(p.id); busy(doc, 'scan');
+  const rel = new URL(req.url ?? '/', 'http://x').searchParams.get('path') ?? '';
+  try { removeReference(doc.id, rel); } catch (e) { if (e instanceof UploadError) throw bad(e.message); throw e; }
+  doc.decisions = doc.decisions.filter((d) => d.gate !== 'sources');
+  runJob(doc, { kind: 'scan', label: 'Reading your files again', steps: ['List the files', 'Read each file', 'Look for missing items'] }, async (ctl) => {
+    ctl.step(1); await scanSources(doc, (name) => ctl.note(`Reading “${name}”`)); importPacks(doc); ctl.step(2);
+  });
+  return doc;
+});
+
+on('POST', '/api/courses', async (_, req) => {
+  const b = await body(req);
+  const roots: string[] = LOCAL_FOLDERS ? (b.roots ?? []).map((r: string) => String(r).trim()).filter(Boolean) : [];
+  const upload = b.upload ? String(b.upload) : '';
+  if (!String(b.title ?? '').trim()) throw bad('Give the course a title.');
+  if (!roots.length && !upload) throw bad('Add your reference files first.');
+  for (const r of roots) if (!existsSync(r) || !statSync(r).isDirectory()) throw bad(`This folder cannot be found: ${r}`);
+  const id = uid(5);
+  if (upload) {
+    const dest = referencesDir(id);
+    try { adoptUpload(upload, dest); } catch (e) { if (e instanceof UploadError) throw bad(e.message); throw e; }
+    roots.unshift(dest);
+  }
+  const doc: CourseDoc = {
+    id, uploadRoot: upload ? roots[0] : undefined, title: String(b.title).trim(), code: String(b.code ?? '').trim(), sks: Number(b.sks) || 3, weeksCount: Math.max(4, Math.min(16, Number(b.weeks) || 8)),
+    language: b.language === 'en-US' ? 'en-US' : 'id-ID', audience: String(b.audience ?? ''), createdAt: now(), updatedAt: now(),
+    profile: { videosPerWeek: Math.max(1, Math.min(3, Number(b.videosPerWeek) || 2)), minMinutes: Number(b.minMinutes) || 3, maxMinutes: Number(b.maxMinutes) || 7, voiceLanguage: 'en-US', subtitleLanguage: b.subtitleLanguage === 'en-US' ? 'en-US' : 'id-ID', presenter: false, weeklyQuizPct: Number(b.weeklyQuizPct) || 70, finalPct: 100 - (Number(b.weeklyQuizPct) || 70), voiceId: SETTINGS.defaultVoiceId },
+    roots, sources: [], gaps: [], content: {}, videos: [], quizzes: {}, final: { branches: [] }, decisions: [], jobs: [], assistant: [],
+    usage: { llmCalls: 0, llmCostUsd: 0, images: 0, speechClips: 0 },
+  };
+  const scale = doc.profile.finalPct / 30;
+  doc.final.branches = FINAL_DEFAULTS.map((f) => ({ ...f, points: Math.round(f.points * scale * 10) / 10, selected: true, state: 'NOT_STARTED' as const }));
+  createDoc(doc);
+  runJob(doc, { kind: 'scan', label: 'Reading your files', steps: ['List the files', 'Read each file', 'Look for missing items'] }, async (ctl) => {
+    ctl.step(1); await scanSources(doc, (name) => ctl.note(`Reading “${name}”`)); importPacks(doc); ctl.step(2);
+  });
+  return summary(doc);
+});
+
+on('GET', '/api/courses/:id', async (p) => { const doc = course(p.id); prepareVideoDocs(doc); return doc; });
+on('DELETE', '/api/courses/:id', async (p) => { course(p.id); deleteDoc(p.id); return { ok: true }; });
+
+/* step 1 */
+on('POST', '/api/courses/:id/scan', async (p) => {
+  const doc = course(p.id); busy(doc, 'scan');
+  doc.decisions = doc.decisions.filter((d) => d.gate !== 'sources');
+  runJob(doc, { kind: 'scan', label: 'Reading your files again', steps: ['List the files', 'Read each file', 'Look for missing items'] }, async (ctl) => {
+    ctl.step(1); await scanSources(doc, (name) => ctl.note(`Reading “${name}”`)); importPacks(doc); ctl.step(2);
+  });
+  return doc;
+});
+on('POST', '/api/courses/:id/sources/approve', async (p) => {
+  const doc = course(p.id);
+  if (!doc.sources.some((s) => s.status === 'ready')) throw bad('There are no readable files to approve yet.');
+  doc.decisions = doc.decisions.filter((d) => d.gate !== 'sources');
+  doc.decisions.push({ id: uid(4), gate: 'sources', at: now(), note: `${doc.sources.filter((s) => s.status === 'ready').length} files approved` });
+  save(doc); return doc;
+});
+
+/* step 2 */
+on('POST', '/api/courses/:id/design/generate', async (p) => {
+  const doc = course(p.id); busy(doc, 'design');
+  if (!doc.decisions.some((d) => d.gate === 'sources')) throw bad('Approve your references first (step 1).');
+  runJob(doc, { kind: 'design', label: 'Drafting the course blueprint', steps: ['Read your curriculum document', 'Check the competency weights'] }, (ctl) => generateDesign(doc, ctl));
+  return doc;
+});
+/** Edit any text of the blueprint directly (the lecturer's own words win; no AI call). */
+function applyDesignEdit(doc: CourseDoc, target: string, id: string, field: string, value: unknown) {
+  const d = doc.design; if (!d) throw bad('There is no blueprint yet.');
+  const text = String(value ?? '').trim();
+  const num = (v: unknown) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+  if (target === 'summary') { d.summary = text; }
+  else if (target === 'competency') { const c = d.competencies.find((x) => x.id === id); if (!c) throw bad('Unknown competency.'); if (field === 'weight') c.weight = num(value); else if (field === 'title' || field === 'description') { if (!text) throw bad('This text cannot be empty.'); c[field] = text; } else throw bad('Unknown field.'); }
+  else if (target === 'sub') { const s = d.competencies.flatMap((c) => c.subs).find((x) => x.id === id); if (!s) throw bad('Unknown competency part.'); if (field === 'weight') s.weight = num(value); else if (field === 'bloom') s.bloom = String(value) as typeof s.bloom; else if (field === 'title' || field === 'indicator' || field === 'struggling') { if (!text && field !== 'struggling') throw bad('This text cannot be empty.'); s[field] = text; } else throw bad('Unknown field.'); }
+  else if (target === 'clo') { const c = d.clo.find((x) => x.id === id); if (!c || field !== 'text' || !text) throw bad('Unknown outcome or empty text.'); c.text = text; }
+  else if (target === 'cpmk') { const c = d.cpmk.find((x) => x.id === id); if (!c || !['text', 'passing'].includes(field)) throw bad('Unknown outcome.'); (c as unknown as Record<string, string>)[field] = text; }
+  else if (target === 'rule') { const r = d.rules[Number(id)]; if (!r || field !== 'text') throw bad('Unknown rule.'); if (text) r.text = text; else d.rules.splice(Number(id), 1); }
+  else throw bad('Unknown part of the blueprint.');
+  if (doc.outline?.approved) doc.outline.changes.push({ id: uid(4), at: now(), text: `Changed the blueprint (${target === 'sub' ? 'competency part' : target})` });
+}
+on('PATCH', '/api/courses/:id/design', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  applyDesignEdit(doc, String(b.target ?? ''), String(b.id ?? ''), String(b.field ?? ''), b.value);
+  save(doc); return doc;
+});
+on('POST', '/api/courses/:id/design/choice', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  const c = doc.design?.choices.find((x) => x.id === b.choiceId); if (!c) throw bad('Unknown choice.');
+  c.decided = b.option === 'curriculum' ? 'curriculum' : 'standard';
+  save(doc); return doc;
+});
+
+/* step 3 */
+on('POST', '/api/courses/:id/outline/generate', async (p) => {
+  const doc = course(p.id); busy(doc, 'outline');
+  if (!doc.design) throw bad('Draft the blueprint first (step 2).');
+  if (doc.design.choices.some((c) => !c.decided)) throw bad('Answer the open choices in step 2 first.');
+  runJob(doc, { kind: 'outline', label: 'Planning the weeks', steps: ['Plan the topic of each week', 'Plan the items of each week', 'Add the final assessment week'] }, async (ctl) => { await generateOutline(doc, ctl); ensureVideos(doc); });
+  return doc;
+});
+on('POST', '/api/courses/:id/outline/move', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  const f = findItem(doc, b.key); if (!f) throw bad('Unknown item.');
+  const to = week(doc, String(b.week));
+  editOutline(doc, f.week.week === to.week ? `Changed the order in week ${to.week}: “${f.item.title}”` : `Moved “${f.item.title}” from week ${f.week.week} to week ${to.week}`, f.item.key, () => {
+    f.week.items = f.week.items.filter((i) => i.key !== f.item.key);
+    to.items.splice(Math.max(0, Math.min(Number(b.index) || 0, to.items.length)), 0, f.item);
+  });
+  return doc;
+});
+on('PATCH', '/api/courses/:id/outline/item/:key', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  const f = findItem(doc, decodeURIComponent(p.key)); if (!f) throw bad('Unknown item.');
+  const allowed: (keyof Item)[] = ['title', 'description', 'minutes', 'points', 'bloom', 'outcomes', 'mainCompetency', 'alsoCompetencies', 'cpmk', 'sources'];
+  const patch = Object.fromEntries(Object.entries(b).filter(([k]) => allowed.includes(k as keyof Item)));
+  if (!Object.keys(patch).length) throw bad('Nothing to change.');
+  editOutline(doc, `Edited “${f.item.title}” (${Object.keys(patch).join(', ')})`, f.item.key, () => { Object.assign(f.item, patch); });
+  return doc;
+});
+on('POST', '/api/courses/:id/outline/item', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  const w = week(doc, String(b.week));
+  const type = b.type as ItemType;
+  const key = `${w.week}.${w.items.length + 1}x${uid(2)}`;
+  editOutline(doc, `Added a new item to week ${w.week}`, key, () => {
+    w.items.push({ key, type, title: 'New item', minutes: 30, points: 0, bloom: 'Understand', cpmk: doc.design?.cpmk[0]?.id ?? '', mainCompetency: w.competencies[0] ?? '', alsoCompetencies: [], outcomes: [], description: '', sources: [] });
+  });
+  ensureVideos(doc);
+  return { doc, key };
+});
+on('DELETE', '/api/courses/:id/outline/item/:key', async (p) => {
+  const doc = course(p.id); const f = findItem(doc, decodeURIComponent(p.key)); if (!f) throw bad('Unknown item.');
+  editOutline(doc, `Removed “${f.item.title}”`, undefined, () => { f.week.items = f.week.items.filter((i) => i.key !== f.item.key); });
+  doc.videos = doc.videos.filter((v) => v.itemKey !== f.item.key);
+  return doc;
+});
+on('POST', '/api/courses/:id/outline/undo', async (p) => {
+  const doc = course(p.id); const o = doc.outline; const prev = o?.history.pop();
+  if (!o || !prev) throw bad('Nothing to undo.');
+  o.weeks = JSON.parse(prev); o.changes.pop(); if (o.draft > 0) o.draft -= 1;
+  // Final-assessment parts follow the restored week 8 (which parts are on, and their points).
+  const w8 = o.weeks.find((w) => w.finalWeek);
+  if (w8) for (const br of doc.final.branches) { const it = w8.items.find((i) => i.type === br.kind); br.selected = Boolean(it); if (it) br.points = it.points; }
+  save(doc); return doc;
+});
+on('GET', '/api/courses/:id/outline/checks', async (p) => outlineChecks(course(p.id)));
+on('POST', '/api/courses/:id/outline/approve', async (p) => {
+  const doc = course(p.id); const o = doc.outline; if (!o) throw bad('There is no outline yet.');
+  const blocking = outlineChecks(doc).filter((c) => c.level === 'fix');
+  if (blocking.length) throw bad(`Fix these first: ${blocking.map((c) => c.name).join('; ')}.`);
+  const version = (o.approved?.version ?? 0) + 1;
+  o.approved = { version, at: now(), hash: outlineHash(doc), weeksJson: JSON.stringify(o.weeks) };
+  o.changes = []; o.draft = 0;
+  doc.decisions.push({ id: uid(4), gate: 'outline', at: now(), note: `Outline version ${version} approved`, version });
+  ensureVideos(doc);
+  save(doc); return doc;
+});
+
+/* step 5 */
+on('POST', '/api/courses/:id/content/:week/generate', async (p) => {
+  const doc = course(p.id); requireApprovedOutline(doc); const w = week(doc, p.week);
+  if (w.finalWeek) throw bad('The final week has no materials to write.');
+  busy(doc, `content-${w.week}`);
+  const first = Math.min(...(doc.outline!.weeks.filter((x) => !x.finalWeek).map((x) => x.week)));
+  if (w.week !== first && doc.content[first]?.state !== 'APPROVED') throw bad(`Approve week ${first} first. It is the example the other weeks follow.`);
+  doc.content[w.week] = { ...(doc.content[w.week] ?? { items: {} }), state: 'GENERATING', error: undefined };
+  runJob(doc, { kind: `content-${w.week}`, label: `Writing week ${w.week} materials`, steps: ['Read the approved outline for this week', 'Write each item', 'Run the automatic checks', 'Second review by the assistant'] },
+    (ctl) => generateWeekContent(doc, w.week, ctl),
+    (msg) => { doc.content[w.week].state = 'FAILED'; doc.content[w.week].error = msg; });
+  return doc;
+});
+on('POST', '/api/courses/:id/content/:week/approve', async (p) => {
+  const doc = course(p.id); const cw = doc.content[p.week]; if (!cw || !Object.keys(cw.items).length) throw bad('This week has nothing written yet.');
+  cw.checks = contentChecks(doc, Number(p.week));
+  const blocking = cw.checks.filter((c) => c.level === 'fix');
+  if (blocking.length) { save(doc); throw bad(`Fix these first: ${blocking.map((c) => c.name).join('; ')}. Edit or rewrite the items named in the quality check.`); }
+  cw.state = 'APPROVED'; cw.approvedAt = now();
+  const first = Math.min(...(doc.outline!.weeks.filter((x) => !x.finalWeek).map((x) => x.week)));
+  if (Number(p.week) === first && !doc.decisions.some((d) => d.gate === 'sample_week')) doc.decisions.push({ id: uid(4), gate: 'sample_week', at: now(), note: `Week ${first} approved as the example week` });
+  save(doc); return doc;
+});
+on('POST', '/api/courses/:id/content/:week/check', async (p) => {
+  const doc = course(p.id); const cw = doc.content[p.week]; if (!cw) throw bad('Nothing written yet.');
+  cw.checks = contentChecks(doc, Number(p.week)); save(doc); return doc;
+});
+on('POST', '/api/courses/:id/content/:week/changes', async (p) => {
+  const doc = course(p.id); const cw = doc.content[p.week]; if (!cw) throw bad('Nothing written yet.');
+  cw.state = 'CHANGES_REQUESTED'; save(doc); return doc;
+});
+on('POST', '/api/courses/:id/content/:week/item/:key/rewrite', async (p) => {
+  const doc = course(p.id); requireApprovedOutline(doc); const w = week(doc, p.week); const key = decodeURIComponent(p.key);
+  busy(doc, `content-${w.week}`);
+  if (!doc.content[w.week]?.items[key]) throw bad('Write the week first.');
+  const title = w.items.find((i) => i.key === key)?.title ?? key;
+  runJob(doc, { kind: `content-${w.week}`, label: `Rewriting “${title}”`, steps: ['Write the item again', 'Run the checks and the second review'] },
+    (ctl) => rewriteItem(doc, w.week, key, ctl));
+  return doc;
+});
+on('PATCH', '/api/courses/:id/content/:week/item/:key', async (p, req) => {
+  const doc = course(p.id); const cw = doc.content[p.week]; const b = await body(req);
+  const it = cw?.items[decodeURIComponent(p.key)]; if (!it) throw bad('This item has not been written yet.');
+  it.markdown = String(b.markdown ?? it.markdown); it.words = it.markdown.split(/\s+/).length; it.generatedAt = now();
+  cw.checks = contentChecks(doc, Number(p.week));
+  if (cw.state === 'APPROVED') cw.state = 'IN_REVIEW';
+  save(doc); return doc;
+});
+
+/* step 6 */
+/* step 6: videos */
+const CASE_LOOK_IDS = ['motion', 'world3d', 'blocks', 'whiteboard'];
+const video = (doc: CourseDoc, vid: string) => { const v = doc.videos.find((x) => x.id === vid); if (!v) throw bad('Unknown video.'); return v; };
+const slideOf = (v: VideoDoc, n: string | number) => { const s = v.slides.find((x) => x.n === Number(n)); if (!s) throw bad('Unknown slide.'); return s; };
+/** Keep the editor preview pages current after any change (designed look only; cheap). */
+const refreshHtml = (doc: CourseDoc, v: VideoDoc) => { if ((styleOf(doc, v).mode === 'html' || v.slides.some((s) => s.block === 'case')) && v.slides.length) writeHtml(doc, v); };
+
+on('POST', '/api/courses/:id/videos/:vid/storyboard', async (p) => {
+  const doc = course(p.id); requireApprovedOutline(doc); const v = video(doc, p.vid);
+  busy(doc, `video-${v.id}`);
+  resetFrom(v, 'storyboard'); v.steps.storyboard = 'RUNNING'; v.error = undefined;
+  runJob(doc, { kind: `video-${v.id}`, label: `Video ${v.id.slice(1)}: planning the video`, steps: ['Write the slides and what the lecturer says', 'Check the plan', 'Recommend looks, files and a worked example'] },
+    async (ctl) => { await makeStoryboard(doc, v, ctl); ctl.step(1); refreshHtml(doc, v); save(doc); ctl.step(2); await planVideo(doc, v).catch(() => undefined); v.steps.storyboard = 'DONE'; v.steps.check = 'WAITING'; },
+    (msg) => { v.steps.storyboard = 'FAILED'; v.error = msg; });
+  return doc;
+});
+
+on('PATCH', '/api/courses/:id/videos/:vid/slide/:n', async (p, req) => {
+  const doc = course(p.id); const v = video(doc, p.vid); const s = slideOf(v, p.n); const b = await body(req);
+  const style = styleOf(doc, v);
+  const textChanged = (typeof b.title === 'string' && b.title !== s.title) || (b.bullets !== undefined && JSON.stringify(b.bullets) !== JSON.stringify(s.bullets));
+  const spoken = typeof b.narration === 'string' && b.narration !== s.narration;
+  if (typeof b.title === 'string') s.title = b.title.slice(0, 120);
+  if (Array.isArray(b.bullets)) s.bullets = b.bullets.map(String).map((x: string) => x.trim()).filter(Boolean).slice(0, 4);
+  if (typeof b.narration === 'string') s.narration = b.narration;
+  if (b.layout !== undefined) s.layout = b.layout;
+  if (Array.isArray(b.items)) s.items = b.items.slice(0, 4).map((it: any) => ({ icon: String(it?.icon ?? 'lightbulb'), title: String(it?.title ?? ''), text: String(it?.text ?? '') }));
+  if (b.stat !== undefined) s.stat = b.stat?.value || b.stat?.label ? { value: String(b.stat.value ?? ''), label: String(b.stat.label ?? '') } : undefined;
+  for (const k of ['chart', 'table', 'formula', 'trap', 'eyebrow', 'frameworkId', 'figureSourceId'] as const) if (b[k] !== undefined) (s as unknown as Record<string, unknown>)[k] = b[k] ?? undefined;
+  if (b.diagram !== undefined) { if (b.diagram) applyDesign(s, { diagram: b.diagram }); else s.diagram = undefined; }
+  // the look of a worked example applies to all of its scenes
+  if (CASE_LOOK_IDS.includes(b.caseLook) && s.block === 'case') {
+    let a = v.slides.indexOf(s); let z = a;
+    while (a > 0 && v.slides[a - 1].block === 'case') a--;
+    while (z < v.slides.length - 1 && v.slides[z + 1].block === 'case') z++;
+    for (const x of v.slides.slice(a, z + 1)) x.caseLook = b.caseLook;
+  }
+  if (b.layout !== undefined && ['framework', 'figure', 'hub', 'evidence', 'trap', 'race', 'world3d', 'formula', 'table'].includes(b.layout) && s.avatar?.recommended) s.avatar = { ...s.avatar, side: 'none' };
+  if (b.avatar) {
+    const cur = s.avatar ?? { side: 'none', frame: 'waist', pose: 'explain_one', recommended: true };
+    s.avatar = { side: ['left', 'right', 'none'].includes(b.avatar.side) ? b.avatar.side : cur.side, frame: b.avatar.frame === 'bust' ? 'bust' : b.avatar.frame === 'waist' ? 'waist' : cur.frame, pose: String(b.avatar.pose ?? cur.pose), recommended: false };
+  }
+  // Pictures only need remaking in the illustrated look, and only when their words changed.
+  if (textChanged && style.mode === 'image') { s.imageUrl = undefined; if (v.steps.slides === 'DONE') v.steps.slides = 'NOT_STARTED'; }
+  if (spoken) { s.audioUrl = undefined; s.audioSec = undefined; s.subtitle = undefined; s.voiceId = undefined; if (v.steps.voice === 'DONE') v.steps.voice = 'NOT_STARTED'; }
+  if (v.videoUrl) invalidateRender(v);
+  v.checks = storyboardChecks(doc, v);
+  refreshHtml(doc, v);
+  save(doc); return doc;
+});
+
+/** Add a slide after slide n (empty concept slide) or duplicate it. */
+on('POST', '/api/courses/:id/videos/:vid/slides', async (p, req) => {
+  const doc = course(p.id); const v = video(doc, p.vid); const b = await body(req);
+  const after = Number(b.after ?? v.slides.length);
+  const src = b.duplicate ? slideOf(v, after) : null;
+  const fresh: Slide = src ? { ...structuredClone(src), imageUrl: undefined, audioUrl: undefined, audioSec: undefined, subtitle: undefined, voiceId: undefined, htmlUrl: undefined }
+    : { n: 0, kind: 'concept', title: 'New slide', bullets: ['First point'], narration: 'Write what the lecturer says on this slide.', teachingJob: 'Added by the lecturer.', layout: 'bullets', avatar: { side: 'right', frame: 'waist', pose: 'explain_one', recommended: false } };
+  const order = [...v.slides]; order.splice(after, 0, fresh);
+  renumber(doc, v, order);
+  if (v.videoUrl) invalidateRender(v);
+  v.checks = storyboardChecks(doc, v); refreshHtml(doc, v);
+  save(doc); return doc;
+});
+on('DELETE', '/api/courses/:id/videos/:vid/slide/:n', async (p) => {
+  const doc = course(p.id); const v = video(doc, p.vid); const s = slideOf(v, p.n);
+  if (v.slides.length <= 2) throw bad('A video needs at least two slides.');
+  renumber(doc, v, v.slides.filter((x) => x !== s));
+  if (v.videoUrl) invalidateRender(v);
+  v.checks = storyboardChecks(doc, v); refreshHtml(doc, v);
+  save(doc); return doc;
+});
+on('POST', '/api/courses/:id/videos/:vid/move', async (p, req) => {
+  const doc = course(p.id); const v = video(doc, p.vid); const b = await body(req);
+  const s = slideOf(v, b.n); const to = Math.max(0, Math.min(v.slides.length - 1, Number(b.to) - 1));
+  const order = v.slides.filter((x) => x !== s); order.splice(to, 0, s);
+  renumber(doc, v, order);
+  if (v.videoUrl) invalidateRender(v);
+  refreshHtml(doc, v); save(doc); return doc;
+});
+
+/** Ask the assistant for (new) recommendations on the plan: files per slide, looks, style, worked example. */
+on('POST', '/api/courses/:id/videos/:vid/plan', async (p) => {
+  const doc = course(p.id); const v = video(doc, p.vid);
+  if (!v.slides.length) throw bad('Write the video plan first.');
+  busy(doc, `video-${v.id}`);
+  runJob(doc, { kind: `video-${v.id}`, label: `Video ${v.id.slice(1)}: recommending looks, files and a worked example`, steps: ['Read the plan and your files'] }, async () => { await planVideo(doc, v); });
+  return doc;
+});
+/**
+ * Set up a video and run the free part at once: plan, recommendations, the chosen worked example and the slide pages.
+ * The look, presenter and voice are saved before this through /video-style. Voice clips and AI pictures cost money
+ * and wait for the lecturer's approval of the plan; with autoMake they start right after that approval.
+ */
+on('POST', '/api/courses/:id/videos/:vid/start', async (p, req) => {
+  const doc = course(p.id); requireApprovedOutline(doc); const v = video(doc, p.vid); const b = await body(req);
+  busy(doc, `video-${v.id}`);
+  const caseLook = b.caseLook === 'none' ? 'none' : CASE_LOOK_IDS.includes(b.caseLook) ? b.caseLook : 'none';
+  v.setup = { caseLook, caseFocus: typeof b.caseFocus === 'string' ? b.caseFocus.slice(0, 300) : undefined, autoMake: b.autoMake === true, at: now() };
+  if (doc.videoStyle) doc.videoStyle.setupDone = true; else doc.videoStyle = { ...styleOf(doc), setupDone: true };
+  resetFrom(v, 'storyboard'); v.steps.storyboard = 'RUNNING'; v.error = undefined;
+  const steps = ['Write the scenes and what the lecturer says', 'Recommend looks and the files behind each scene', caseLook === 'none' ? 'No worked example' : 'Add the worked example', 'Lay out the slides'];
+  runJob(doc, { kind: `video-${v.id}`, label: `Video ${v.id.slice(1)}: planning the video`, steps },
+    async (ctl) => { await planFromSetup(doc, v, ctl); v.steps.storyboard = 'DONE'; v.steps.check = 'WAITING'; },
+    (msg) => { v.steps.storyboard = 'FAILED'; v.error = msg; });
+  save(doc); return doc;
+});
+/** Choose whether the video is made right after the plan is approved (it can be switched until then). */
+on('PATCH', '/api/courses/:id/videos/:vid/setup', async (p, req) => {
+  const doc = course(p.id); const v = video(doc, p.vid); const b = await body(req);
+  v.setup = { caseLook: v.setup?.caseLook ?? 'none', caseFocus: v.setup?.caseFocus, autoMake: b.autoMake === true, at: v.setup?.at ?? now() };
+  save(doc); return doc;
+});
+/**
+ * Prices for the cost estimate. Text calls use what this course actually paid per call so far.
+ * Voice and pictures are priced only when the lecturer has put the fal.ai rates in .env (no guessed prices).
+ */
+on('GET', '/api/courses/:id/video-prices', async (p) => {
+  const doc = course(p.id);
+  const rate = (k: string) => { const x = Number(ENV[k]); return Number.isFinite(x) && x > 0 ? x : null; };
+  return {
+    textPerCall: doc.usage.llmCalls ? doc.usage.llmCostUsd / doc.usage.llmCalls : null,
+    voicePer1kChars: rate('RACIKILMU_PRICE_VOICE_PER_1K_CHARS'),
+    imageEach: rate('RACIKILMU_PRICE_IMAGE'),
+    spent: doc.usage,
+  };
+});
+/** Use the assistant's recommended look for one slide. */
+on('POST', '/api/courses/:id/videos/:vid/slide/:n/use-suggestion', async (p) => {
+  const doc = course(p.id); const v = video(doc, p.vid); const s = slideOf(v, p.n);
+  if (!s.suggest) throw bad('There is no recommendation for this slide.');
+  const layout = s.suggest.layout; s.suggest = undefined; s.layout = layout;
+  if (['framework', 'figure', 'hub'].includes(layout) && s.avatar?.recommended) s.avatar = { ...s.avatar, side: 'none' };
+  if (v.videoUrl) invalidateRender(v);
+  refreshHtml(doc, v); save(doc); return doc;
+});
+
+/** Insert a worked example (4-6 full-screen beats) after slide n. */
+on('POST', '/api/courses/:id/videos/:vid/casesim', async (p, req) => {
+  const doc = course(p.id); const v = video(doc, p.vid); const b = await body(req);
+  if (!v.slides.length) throw bad('Plan the video first.');
+  busy(doc, `video-${v.id}`);
+  const after = Math.max(1, Math.min(v.slides.length, Number(b.after) || Math.ceil(v.slides.length * 0.6)));
+  runJob(doc, { kind: `video-${v.id}`, label: `Video ${v.id.slice(1)}: adding a worked example`, steps: ['Plan the worked example from this week’s reading', 'Check the numbers and add it'] }, async (ctl) => {
+    const beats = await makeCaseSim(doc, v, String(b.focus ?? ''), CASE_LOOK_IDS.includes(b.look) ? b.look : 'motion');
+    ctl.step(1);
+    const order = [...v.slides]; order.splice(after, 0, ...beats);
+    renumber(doc, v, order);
+    if (v.videoUrl) invalidateRender(v);
+    v.checks = storyboardChecks(doc, v); refreshHtml(doc, v);
+  });
+  return doc;
+});
+/** Remove a whole case simulation block (all its beats). */
+on('DELETE', '/api/courses/:id/videos/:vid/casesim/:n', async (p) => {
+  const doc = course(p.id); const v = video(doc, p.vid); const s = slideOf(v, p.n);
+  if (s.block !== 'case') throw bad('This scene is not part of a worked example.');
+  let a = v.slides.indexOf(s); let z = a;
+  while (a > 0 && v.slides[a - 1].block === 'case') a--;
+  while (z < v.slides.length - 1 && v.slides[z + 1].block === 'case') z++;
+  renumber(doc, v, v.slides.filter((_, i) => i < a || i > z));
+  if (v.videoUrl) invalidateRender(v);
+  v.checks = storyboardChecks(doc, v); refreshHtml(doc, v); save(doc); return doc;
+});
+
+/* framework register */
+on('POST', '/api/courses/:id/frameworks/extract', async (p) => {
+  const doc = course(p.id); busy(doc, 'frameworks');
+  runJob(doc, { kind: 'frameworks', label: 'Finding the models your curriculum document teaches', steps: ['Look for your team’s framework list', 'Read the curriculum document'] }, async (ctl) => {
+    const packs = importPacks(doc);
+    ctl.step(1);
+    if (!packs) await extractFrameworks(doc);
+  });
+  return doc;
+});
+on('PATCH', '/api/courses/:id/frameworks/:fw', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  const f = (doc.frameworks ?? []).find((x) => x.id === p.fw); if (!f) throw bad('Unknown framework.');
+  if (typeof b.verified === 'boolean') f.verified = b.verified;
+  if (typeof b.name === 'string') f.name = b.name.slice(0, 90);
+  if (typeof b.source === 'string') f.source = b.source.slice(0, 200);
+  if (typeof b.layout === 'string') f.layout = b.layout;
+  if (Array.isArray(b.elements)) { f.elements = b.elements.map((e: any) => ({ label: String(e.label ?? ''), en: e.en ? String(e.en) : undefined, group: e.group ? String(e.group) : undefined })).filter((e: { label: string }) => e.label); f.verified = typeof b.verified === 'boolean' ? b.verified : false; }
+  for (const v of doc.videos) if (v.slides.some((s) => s.frameworkId === f.id)) { v.checks = storyboardChecks(doc, v); refreshHtml(doc, v); if (v.videoUrl) invalidateRender(v); }
+  save(doc); return doc;
+});
+on('DELETE', '/api/courses/:id/frameworks/:fw', async (p) => {
+  const doc = course(p.id);
+  if ((doc.videos ?? []).some((v) => v.slides.some((s) => s.frameworkId === p.fw))) throw bad('A slide still uses this framework. Change that slide first.');
+  doc.frameworks = (doc.frameworks ?? []).filter((x) => x.id !== p.fw); save(doc); return doc;
+});
+
+/** Put the presenter back where the app recommends (all slides). */
+on('POST', '/api/courses/:id/videos/:vid/recommend', async (p) => {
+  const doc = course(p.id); const v = video(doc, p.vid);
+  recommendAvatars(v, styleOf(doc, v), true);
+  if (v.videoUrl) invalidateRender(v);
+  refreshHtml(doc, v); save(doc); return doc;
+});
+/** Let the assistant pick layouts and icons for every slide (designed look). */
+on('POST', '/api/courses/:id/videos/:vid/design', async (p) => {
+  const doc = course(p.id); const v = video(doc, p.vid); busy(doc, `video-${v.id}`);
+  runJob(doc, { kind: `video-${v.id}`, label: `Video ${v.id.slice(1)}: designing the slides`, steps: ['Choose a layout and icons for each slide'] },
+    async () => { await designSlides(doc, v, false); recommendAvatars(v, styleOf(doc, v)); refreshHtml(doc, v); if (v.videoUrl) invalidateRender(v); });
+  return doc;
+});
+
+on('POST', '/api/courses/:id/videos/:vid/approve/:step', async (p) => {
+  const doc = course(p.id); const v = video(doc, p.vid);
+  if (p.step !== 'check' && p.step !== 'approve') throw bad('Only the plan and the finished video are approved by you.');
+  if (v.steps[p.step] !== 'WAITING') throw bad('This step is not waiting for your approval.');
+  if (p.step === 'check') {
+    v.checks = storyboardChecks(doc, v);
+    const fix = v.checks.filter((c) => c.level === 'fix');
+    if (fix.length) { save(doc); throw bad(`Fix these first: ${fix.map((c) => `${c.name} (${c.detail})`).join('; ')}`); }
+  }
+  v.steps[p.step] = 'DONE';
+  if (p.step === 'check') refreshHtml(doc, v);
+  save(doc);
+  // "Make it as soon as I approve" was chosen at set-up: this approval is the go-ahead for the paid steps
+  if (p.step === 'check' && v.setup?.autoMake && !isRunning(doc, `video-${v.id}`)) startMake(doc, v);
+  return doc;
+});
+on('POST', '/api/courses/:id/videos/:vid/make', async (p) => {
+  const doc = course(p.id); const v = video(doc, p.vid);
+  if (v.steps.check !== 'DONE') throw bad('Approve the video plan first.');
+  busy(doc, `video-${v.id}`);
+  startMake(doc, v);
+  return doc;
+});
+/** Make (or remake) a video whose plan is approved: slides, voice and subtitles, then the render. */
+function startMake(doc: CourseDoc, v: VideoDoc) {
+  v.error = undefined;
+  const style = styleOf(doc, v);
+  if (style.voice.kind === 'custom' && !customVoices().some((c) => c.id === style.voice.id)) throw bad('The chosen voice is not in the voice library any more. Choose another voice.');
+  const labels = { slides: style.mode === 'html' ? 'Lay out the designed slides' : 'Make the slide pictures', voice: 'Record the voice and subtitles', assemble: 'Draw and put the video together' };
+  const todo = ['slides', 'voice', 'assemble'] as const;
+  runJob(doc, { kind: `video-${v.id}`, label: `Video ${v.id.slice(1)}: making the video`, steps: todo.map((t) => labels[t]) }, async (ctl) => {
+    for (const [i, s] of todo.entries()) {
+      ctl.step(i); v.steps[s] = 'RUNNING'; save(doc);
+      if (s === 'slides') await makeVisuals(doc, v, ctl);
+      if (s === 'voice') await makeVoice(doc, v, ctl);
+      if (s === 'assemble') await assemble(doc, v, ctl);
+      v.steps[s] = 'DONE'; save(doc);
+    }
+    v.steps.approve = 'WAITING';
+  }, (msg) => { for (const s of todo) if (v.steps[s] === 'RUNNING') v.steps[s] = 'FAILED'; v.error = msg; });
+}
+on('POST', '/api/courses/:id/videos/:vid/redo/:step', async (p) => {
+  const doc = course(p.id); const v = video(doc, p.vid);
+  busy(doc, `video-${v.id}`);
+  if (!['slides', 'voice', 'assemble'].includes(p.step)) throw bad('Unknown step.');
+  resetFrom(v, p.step as 'slides'); refreshHtml(doc, v); save(doc); return doc;
+});
+
+/* video look: course-wide or for one video */
+on('PATCH', '/api/courses/:id/video-style', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  const target = b.videoId ? video(doc, b.videoId) : null;
+  const before = styleOf(doc, target ?? undefined);
+  const next: VideoStyle = { ...before, ...pickStyle(b.style ?? {}), subtitles: { ...before.subtitles, ...(b.style?.subtitles ?? {}) } };
+  if (b.style?.overlays) next.overlays = b.style.overlays;
+  next.setupDone = b.style?.setupDone ?? before.setupDone;
+  if (target) target.style = b.resetToCourse ? undefined : next; else doc.videoStyle = next;
+  const affected = target ? [target] : doc.videos.filter((v) => !v.style);
+  for (const v of affected) {
+    if (!v.slides.length) continue;
+    if (before.presenter !== next.presenter) recommendAvatars(v, styleOf(doc, v));
+    const look = (s: VideoStyle) => JSON.stringify({ ...s, setupDone: undefined });
+    if (v.videoUrl && look(before) !== look(styleOf(doc, v))) invalidateRender(v);
+    refreshHtml(doc, v);
+  }
+  save(doc); return doc;
+});
+function pickStyle(s: any): Partial<VideoStyle> {
+  const o: Partial<VideoStyle> = {};
+  if (s.mode === 'html' || s.mode === 'image') o.mode = s.mode;
+  if (s.presenter === 'none' || PRESENTERS[s.presenter as PresenterId]) o.presenter = s.presenter;
+  if (s.voice?.id && ['preset', 'generic', 'custom'].includes(s.voice.kind)) o.voice = { kind: s.voice.kind, id: String(s.voice.id), label: String(s.voice.label ?? s.voice.id) };
+  if (typeof s.outro === 'boolean') o.outro = s.outro;
+  if (s.theme && DESIGN_SYSTEMS_IDS.includes(s.theme.system) && PALETTE_IDS.includes(s.theme.palette) && ['calm', 'lively', 'still'].includes(s.theme.motion)) o.theme = { system: s.theme.system, palette: s.theme.palette, motion: s.theme.motion };
+  return o;
+}
+
+/* pictures the lecturer adds (logos, badges) */
+on('POST', '/api/courses/:id/assets', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  const ext = String(b.ext ?? '').toLowerCase().replace(/[^a-z]/g, '');
+  if (!['png', 'jpg', 'jpeg', 'webp'].includes(ext)) throw bad('Use a PNG, JPG or WebP picture.');
+  const buf = Buffer.from(String(b.dataBase64 ?? ''), 'base64');
+  if (!buf.length || buf.length > 8 * 1024 * 1024) throw bad('The picture must be smaller than 8 MB.');
+  const id = `a${uid(4)}`; const dir = join(filesDir(doc.id), 'assets'); mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${id}.${ext}`); writeFileSync(file, buf);
+  const sz = await assetSize(file);
+  if (!sz.w) { rmSync(file, { force: true }); throw bad('This file could not be read as a picture.'); }
+  doc.assets = [...(doc.assets ?? []), { id, label: String(b.label ?? 'My picture').slice(0, 60), url: fileUrl(doc.id, `assets/${id}.${ext}`), w: sz.w, h: sz.h, builtIn: false }];
+  save(doc); return doc;
+});
+on('DELETE', '/api/courses/:id/assets/:asset', async (p) => {
+  const doc = course(p.id);
+  doc.assets = (doc.assets ?? []).filter((a) => a.id !== p.asset);
+  const strip = (st?: VideoStyle) => { if (st) st.overlays = st.overlays.filter((o) => o.assetId !== p.asset); };
+  strip(doc.videoStyle); doc.videos.forEach((v) => strip(v.style));
+  save(doc); return doc;
+});
+
+/* studio library: presenters, voices, built-in logos (shared by all courses) */
+on('GET', '/api/library', async () => libraryInfo());
+on('POST', '/api/library/voices/preview', async (_, req) => {
+  const b = await body(req);
+  if (!b.id || !['preset', 'generic', 'custom'].includes(b.kind)) throw bad('Choose a voice.');
+  try { return { url: await voicePreview({ kind: b.kind, id: String(b.id), label: String(b.label ?? b.id) }) }; }
+  catch (e) { throw bad(b.kind === 'generic' ? 'This voice is not available right now. It was removed from the list.' : `The voice sample could not be made: ${(e as Error).message.slice(0, 160)}`); }
+});
+on('POST', '/api/library/voices/clone', async (_, req) => {
+  const b = await body(req);
+  if (b.consent !== true) throw bad('Confirm that you have the speaker’s permission to copy this voice.');
+  const label = String(b.label ?? '').trim().slice(0, 50); if (!label) throw bad('Give the voice a name.');
+  const raw = Buffer.from(String(b.audioBase64 ?? ''), 'base64');
+  if (!raw.length || raw.length > 25 * 1024 * 1024) throw bad('Upload a recording smaller than 25 MB.');
+  const dataUri = await prepareCloneAudio(raw, String(b.ext ?? 'mp3'));
+  const r = await cloneVoice(dataUri, PREVIEW_TEXT);
+  const cv: CustomVoice = { id: r.voiceId, label, createdAt: now() };
+  addCustomVoice(cv);
+  // Using the new voice once right away keeps it (MiniMax drops clones that are never used).
+  try { await voicePreview({ kind: 'custom', id: cv.id, label }); } catch { /* the clone still exists; the preview can be retried */ }
+  return libraryInfo();
+});
+
+/* step 7 */
+on('POST', '/api/courses/:id/quizzes/:week/generate', async (p) => {
+  const doc = course(p.id); requireApprovedOutline(doc); const w = week(doc, p.week);
+  if (w.finalWeek) throw bad('The final week uses the final assessment, not a quiz.');
+  busy(doc, `quiz-${w.week}`);
+  const cs = doc.content[w.week]?.state;
+  if (cs !== 'APPROVED' && cs !== 'IN_REVIEW') throw bad(`Write week ${w.week}'s materials first (step 5). The quiz is based on them.`);
+  doc.quizzes[w.week] = { ...(doc.quizzes[w.week] ?? { questions: [] }), state: 'GENERATING', error: undefined };
+  runJob(doc, { kind: `quiz-${w.week}`, label: `Writing the week ${w.week} quiz`, steps: ['Read the week materials', 'Write the questions', 'Check the answer keys'] },
+    (ctl) => generateQuiz(doc, w.week, ctl), (msg) => { doc.quizzes[w.week].state = 'FAILED'; doc.quizzes[w.week].error = msg; });
+  return doc;
+});
+on('POST', '/api/courses/:id/quizzes/:week/approve', async (p) => {
+  const doc = course(p.id); const q = doc.quizzes[p.week]; if (!q?.questions.length) throw bad('This quiz is not written yet.');
+  if (quizChecks(q.questions).some((c) => c.level === 'fix')) throw bad('Fix the questions marked "Fix this" first.');
+  q.state = 'APPROVED'; q.approvedAt = now(); save(doc); return doc;
+});
+on('PATCH', '/api/courses/:id/final/:kind', async (p, req) => {
+  const doc = course(p.id); const b = await body(req); const br = doc.final.branches.find((x) => x.kind === p.kind as FinalKind); if (!br) throw bad('Unknown part.');
+  const was = `${br.selected}/${br.points}`;
+  const apply = () => {
+    if (typeof b.selected === 'boolean') br.selected = b.selected;
+    if (b.points !== undefined) br.points = Math.max(0, Number(b.points) || 0);
+    syncFinalWeek(doc);
+  };
+  // After the outline is approved, a different set of parts or points changes week 8: record it so it is approved again.
+  if (doc.outline?.approved && was !== `${typeof b.selected === 'boolean' ? b.selected : br.selected}/${b.points !== undefined ? Math.max(0, Number(b.points) || 0) : br.points}`) {
+    editOutline(doc, `Final assessment: ${br.label} ${typeof b.selected === 'boolean' ? (b.selected ? 'switched on' : 'switched off') : `set to ${Number(b.points) || 0} points`}`, undefined, apply);
+  } else apply();
+  save(doc); return doc;
+});
+on('POST', '/api/courses/:id/final/generate', async (p, req) => {
+  const doc = course(p.id); requireApprovedOutline(doc); busy(doc, 'final');
+  const b0 = await body(req);
+  const sel = doc.final.branches.filter((b) => b.selected);
+  const total = sel.reduce((s, b) => s + b.points, 0);
+  if (Math.abs(total - doc.profile.finalPct) > 0.01) throw bad(`The parts add up to ${total} points; they must add up to ${doc.profile.finalPct}.`);
+  // Default: only parts that do not exist yet. { kind } redoes that one part (unless it is approved).
+  const todo = b0.kind ? sel.filter((b) => b.kind === b0.kind && b.state !== 'APPROVED') : sel.filter((b) => !b.markdown);
+  if (!todo.length) throw bad(b0.kind ? 'This part is approved. It is kept as it is.' : 'Every chosen part is already created.');
+  todo.forEach((b) => { b.state = 'GENERATING'; b.error = undefined; });
+  runJob(doc, { kind: 'final', label: 'Creating the final assessment', steps: todo.map((b) => `Create the ${b.label.toLowerCase()}`) }, async (ctl) => {
+    for (const [i, b] of todo.entries()) { ctl.step(i); try { await generateFinalBranch(doc, b); } catch (e) { b.state = 'FAILED'; b.error = (e as Error).message; throw e; } save(doc); }
+  });
+  return doc;
+});
+on('POST', '/api/courses/:id/final/:kind/approve', async (p) => {
+  const doc = course(p.id); const b = doc.final.branches.find((x) => x.kind === p.kind); if (!b?.markdown) throw bad('This part is not created yet.');
+  b.state = 'APPROVED'; save(doc); return doc;
+});
+
+/* assistant */
+on('POST', '/api/courses/:id/assistant', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  const text = String(b.text ?? '').trim(); if (!text) throw bad('Type a question.');
+  const scope = String(b.scope ?? 'course'); const scopeLabel = String(b.scopeLabel ?? 'The whole course');
+  doc.assistant.push({ id: uid(4), role: 'user', text, scope, scopeLabel, at: now() });
+  save(doc);
+  const r = await assistantReply(doc, scope, text);
+  // the question named a week: the answer is about that week
+  const eff = r.scope; const effLabel = eff === scope ? scopeLabel : (() => { const w = doc.outline?.weeks.find((x) => `outline/week/${x.week}` === eff); return w ? `Week ${w.week} · ${w.title}` : scopeLabel; })();
+  const msg: CourseDoc['assistant'][number] = { id: uid(4), role: 'assistant', text: r.reply, scope: eff, scopeLabel: effLabel, at: now() };
+  const s = r.suggestion;
+  const itemM = eff.match(/item\/([^/]+)/); const slideM = eff.match(/^video\/(\w+)\/slide\/(\d+)/);
+  const weekM = eff.match(/^(?:outline|content)\/week\/(\d+)$/) ?? eff.match(/^quiz\/(\d+)$/);
+  const bpM = eff.match(/^blueprint(?:\/(\w+)\/?(.*))?$/);
+  const asText = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v));
+  if (s?.value && itemM && s.field === 'rewrite') {
+    const f = findItem(doc, itemM[1]);
+    if (f && doc.content[f.week.week]?.items[f.item.key]) msg.suggestion = { field: `Rewrite “${f.item.title}”`, before: 'The material as it is now', after: asText(s.value), why: s.why ?? '', status: 'proposed', patch: { kind: 'item_rewrite', key: f.item.key } };
+  } else if (s?.value && weekM && (s.field === 'rewrite' || s.field === 'plan')) {
+    const n = Number(weekM[1]); const w = doc.outline?.weeks.find((x) => x.week === n);
+    if (w && s.field === 'rewrite') msg.suggestion = { field: `Rewrite all week ${n} materials`, before: doc.content[n] ? `${Object.keys(doc.content[n].items).length} written items` : 'Not written yet', after: asText(s.value), why: s.why ?? '', status: 'proposed', patch: { kind: 'week', week: n, field: 'rewrite' } };
+    if (w && s.field === 'plan') {
+      try {
+        const pl = typeof s.value === 'string' ? JSON.parse(s.value) : s.value;
+        const lines = [pl.title && `Title: ${pl.title}`, pl.question && `Question: ${pl.question}`, ...(pl.remove ?? []).map((k: string) => `Remove: ${w.items.find((i) => i.key === k)?.title ?? k}`), ...(pl.add ?? []).map((a: { type: string; title: string }) => `Add (${a.type.replace(/_/g, ' ')}): ${a.title}`), ...(pl.edit ?? []).map((e: { key: string; title?: string }) => `Change: ${w.items.find((i) => i.key === e.key)?.title ?? e.key}${e.title ? ` → ${e.title}` : ' (what it covers)'}`)].filter(Boolean);
+        if (lines.length) msg.suggestion = { field: `Week ${n} plan`, before: `${w.title}: ${w.items.map((i) => i.title).join('; ')}`, after: lines.join('\n'), why: s.why ?? '', status: 'proposed', patch: { kind: 'week', week: n, field: 'plan' } };
+        if (lines.length) (msg as { planJson?: string }).planJson = JSON.stringify(pl);
+      } catch { /* not a usable plan */ }
+    }
+  } else if (s?.value && bpM && doc.design) {
+    const target = bpM[1] ?? 'summary'; const id = bpM[2] ?? '';
+    const part = designPart(doc, target, id);
+    if (part && s.field in part.fields) msg.suggestion = { field: `${part.label}: ${s.field}`, before: part.fields[s.field], after: asText(s.value), why: s.why ?? '', status: 'proposed', patch: { kind: 'design', target: target as 'summary', id, field: s.field } };
+  } else if (s?.value && itemM) {
+    const f = findItem(doc, itemM[1]);
+    const field = s.field === 'outcome' || s.field === 'outcomes' ? 'outcome' : s.field === 'title' ? 'title' : 'description';
+    const index = field === 'outcome' ? Math.max(0, Math.min(Number(s.index) || 0, (f?.item.outcomes.length ?? 1) - 1)) : undefined;
+    const before = !f ? '' : field === 'outcome' ? f.item.outcomes[index!] ?? '' : field === 'title' ? f.item.title : f.item.description;
+    if (f) msg.suggestion = { field: field === 'outcome' ? `Outcome ${index! + 1}` : field === 'title' ? 'Title' : 'What it covers', before, after: s.value, why: s.why ?? '', status: 'proposed', patch: { kind: 'item', key: f.item.key, field, index } };
+  } else if (s?.value && slideM) {
+    const sl = doc.videos.find((v) => v.id === slideM[1])?.slides.find((x) => x.n === Number(slideM[2]));
+    const field = s.field === 'title' ? 'title' : s.field === 'bullets' ? 'bullets' : s.field === 'design' || s.field === 'layout' ? 'design' : 'narration';
+    let after = typeof s.value === 'string' ? s.value : JSON.stringify(s.value);
+    if (field === 'design') { try { const d = JSON.parse(after); if (!d?.layout) throw new Error(); after = JSON.stringify(d); } catch { after = ''; } }
+    const before = !sl ? '' : field === 'title' ? sl.title : field === 'bullets' ? sl.bullets.join('\n') : field === 'design' ? JSON.stringify({ layout: sl.layout, items: sl.items, chart: sl.chart, stat: sl.stat }) : sl.narration;
+    if (sl && after) msg.suggestion = { field: `Slide ${sl.n} ${field === 'bullets' ? 'points' : field === 'design' ? 'layout' : field}`, before, after, why: s.why ?? '', status: 'proposed', patch: { kind: 'slide', video: slideM[1], n: sl.n, field } };
+  } else if (s?.value && /^video\/\w+$/.test(scope) && s.field === 'theme') {
+    const vid = scope.split('/')[1]; const v = doc.videos.find((x) => x.id === vid);
+    try {
+      const t = typeof s.value === 'string' ? JSON.parse(s.value) : s.value;
+      if (v && DESIGN_SYSTEMS_IDS.includes(t.system) && PALETTE_IDS.includes(t.palette)) {
+        const theme = { system: t.system, palette: t.palette, motion: ['calm', 'lively', 'still'].includes(t.motion) ? t.motion : 'lively' };
+        msg.suggestion = { field: 'Video look (theme)', before: JSON.stringify(styleOf(doc, v).theme ?? DEFAULT_THEME), after: JSON.stringify(theme), why: s.why ?? '', status: 'proposed', patch: { kind: 'video', video: vid, field: 'theme' } };
+      }
+    } catch { /* not a usable theme */ }
+  }
+  doc.assistant.push(msg); doc.assistant = doc.assistant.slice(-80);
+  save(doc); return doc;
+});
+on('POST', '/api/courses/:id/assistant/:msg/:action', async (p) => {
+  const doc = course(p.id); const m = doc.assistant.find((x) => x.id === p.msg); if (!m?.suggestion) throw bad('Unknown suggestion.');
+  if (p.action === 'dismiss') { m.suggestion.status = 'dismissed'; save(doc); return doc; }
+  const pt = m.suggestion.patch;
+  if (pt.kind === 'item_rewrite') {
+    const f = findItem(doc, pt.key); if (!f) throw bad('That item no longer exists.');
+    requireApprovedOutline(doc); busy(doc, `content-${f.week.week}`);
+    if (!doc.content[f.week.week]?.items[f.item.key]) throw bad('Write the week first.');
+    const instruction = m.suggestion.after;
+    runJob(doc, { kind: `content-${f.week.week}`, label: `Rewriting “${f.item.title}”`, steps: ['Write the item again', 'Run the checks and the second review'] }, (ctl) => rewriteItem(doc, f.week.week, f.item.key, ctl, instruction));
+  } else if (pt.kind === 'week' && pt.field === 'rewrite') {
+    requireApprovedOutline(doc); const w = week(doc, String(pt.week)); busy(doc, `content-${w.week}`);
+    const first = Math.min(...(doc.outline!.weeks.filter((x) => !x.finalWeek).map((x) => x.week)));
+    if (!doc.content[w.week] && w.week !== first && doc.content[first]?.state !== 'APPROVED') throw bad(`Approve week ${first} first. It is the example the other weeks follow.`);
+    const instruction = m.suggestion.after;
+    doc.content[w.week] = { ...(doc.content[w.week] ?? { items: {} }), state: 'GENERATING', error: undefined };
+    runJob(doc, { kind: `content-${w.week}`, label: `Rewriting week ${w.week} materials as you asked`, steps: ['Read the approved outline for this week', 'Write each item', 'Run the automatic checks', 'Second review by the assistant'] },
+      (ctl) => generateWeekContent(doc, w.week, ctl, instruction),
+      (msg2) => { doc.content[w.week].state = 'FAILED'; doc.content[w.week].error = msg2; });
+  } else if (pt.kind === 'week') {
+    const w = week(doc, String(pt.week)); const pl = JSON.parse((m as { planJson?: string }).planJson ?? '{}');
+    const OK_TYPES = ['reading_material', 'glossary', 'video_lecture', 'guided_activity', 'interactive_poll', 'discussion_forum'];
+    editOutline(doc, `Applied the assistant's plan for week ${w.week}`, undefined, () => {
+      if (pl.title) w.title = String(pl.title); if (pl.question) w.question = String(pl.question);
+      const gone = new Set<string>((pl.remove ?? []).filter((k: string) => { const it = w.items.find((i) => i.key === k); return it && !['reading_material', 'interactive_quiz'].includes(it.type); }));
+      w.items = w.items.filter((i) => !gone.has(i.key));
+      doc.videos = doc.videos.filter((v) => !gone.has(v.itemKey));
+      for (const e of pl.edit ?? []) { const it = w.items.find((i) => i.key === e.key); if (!it) continue; if (e.title) it.title = String(e.title); if (e.description) it.description = String(e.description); }
+      for (const a of pl.add ?? []) {
+        if (!OK_TYPES.includes(a.type)) continue;
+        const videos = w.items.filter((i) => i.type === 'video_lecture').length;
+        if (a.type === 'video_lecture' && videos >= doc.profile.videosPerWeek) continue;
+        if (a.type !== 'video_lecture' && w.items.some((i) => i.type === a.type)) continue;
+        const key = a.type === 'video_lecture' ? `${w.week}.2${String.fromCharCode(65 + videos)}` : `${w.week}.${w.items.length + 1}x${uid(2)}`;
+        w.items.push({ key, type: a.type, title: String(a.title ?? 'New item'), minutes: 30, points: 0, bloom: 'Understand', cpmk: doc.design?.cpmk[0]?.id ?? '', mainCompetency: w.competencies[0] ?? '', alsoCompetencies: [], outcomes: [], description: String(a.description ?? ''), why: a.why ? String(a.why) : undefined, sources: [] });
+      }
+      fitBudget(w.items, w.budget);
+    });
+    ensureVideos(doc);
+  } else if (pt.kind === 'design') {
+    applyDesignEdit(doc, pt.target, pt.id, pt.field, m.suggestion.after);
+  } else if (pt.kind === 'item') {
+    const f = findItem(doc, pt.key); if (!f) throw bad('That item no longer exists.');
+    editOutline(doc, `Applied the assistant's suggestion to “${f.item.title}”`, f.item.key, () => {
+      if (pt.field === 'outcome') f.item.outcomes[pt.index ?? 0] = m.suggestion!.after;
+      else if (pt.field === 'title') f.item.title = m.suggestion!.after;
+      else f.item.description = m.suggestion!.after;
+    });
+  } else if (pt.kind === 'video') {
+    const v = doc.videos.find((x) => x.id === pt.video); if (!v) throw bad('That video no longer exists.');
+    const theme = JSON.parse(m.suggestion.after);
+    if (v.style) v.style.theme = theme; else doc.videoStyle = { ...styleOf(doc, v), theme };
+    for (const x of v.style ? [v] : doc.videos.filter((y) => !y.style)) { if (x.slides.length) writeHtml(doc, x); if (x.videoUrl) invalidateRender(x); }
+  } else {
+    const v = doc.videos.find((x) => x.id === pt.video); const s = v?.slides.find((x) => x.n === pt.n); if (!v || !s) throw bad('That slide no longer exists.');
+    if (pt.field === 'design') { applyDesign(s, JSON.parse(m.suggestion.after)); if (s.avatar?.recommended) recommendAvatars(v, styleOf(doc, v)); }
+    else if (pt.field === 'title') s.title = m.suggestion.after;
+    else if (pt.field === 'bullets') s.bullets = m.suggestion.after.split(/\n+/).map((x) => x.replace(/^[-•*\d.)\s]+/, '').trim()).filter(Boolean).slice(0, 4);
+    else { s.narration = m.suggestion.after; s.audioUrl = undefined; s.audioSec = undefined; s.subtitle = undefined; s.voiceId = undefined; if (v.steps.voice === 'DONE') v.steps.voice = 'NOT_STARTED'; }
+    if (pt.field !== 'narration' && pt.field !== 'design' && styleOf(doc, v).mode === 'image') { s.imageUrl = undefined; if (v.steps.slides === 'DONE') v.steps.slides = 'NOT_STARTED'; }
+    if (v.videoUrl) invalidateRender(v);
+    v.checks = storyboardChecks(doc, v);
+    if (styleOf(doc, v).mode === 'html') writeHtml(doc, v);
+  }
+  m.suggestion.status = 'applied'; save(doc); return doc;
+});
+
+/* step 8 */
+/* course settings the lecturer can change later */
+on('PATCH', '/api/courses/:id/profile', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  if (Array.isArray(b.videoWeeks)) doc.profile.videoWeeks = b.videoWeeks.map(Number).filter((n: number) => n >= 1 && n < doc.weeksCount);
+  save(doc); return doc;
+});
+
+/**
+ * One-off repair for courses planned before the QA-1 fixes: tidy item titles and minutes,
+ * drop reference ids that may not be cited, rebuild the week-8 items. Recorded as outline changes,
+ * so the lecturer must approve the outline again.
+ */
+on('POST', '/api/courses/:id/repair', async (p, req) => {
+  const doc = course(p.id); const b = await body(req); const o = doc.outline; if (!o) throw bad('There is no outline yet.');
+  const ok = new Set(doc.sources.filter(citeable).map((s) => s.id));
+  const keepApps: string[] = Array.isArray(b.keepApps) ? b.keepApps : [];
+  editOutline(doc, 'Tidied the outline: titles, study minutes, citeable sources, interactive apps only where they fit, final-week items', undefined, () => {
+    for (const w of o.weeks.filter((x) => !x.finalWeek)) {
+      w.items = w.items.filter((i) => i.type !== 'embedded_interactive_app' || keepApps.includes(i.key));
+      for (const i of w.items) {
+        i.title = i.title.replace(/^\s*(video(\s+(pembelajaran|lecture))?|bagian|part)\s*[A-Z0-9]?\s*[:\u2013\u2014-]\s*/i, '').trim();
+        i.sources = i.sources.filter((s) => ok.has(s));
+      }
+      fitBudget(w.items, w.budget);
+    }
+    syncFinalWeek(doc);
+  });
+  for (const v of doc.videos) { const it = findItem(doc, v.itemKey)?.item; if (it) v.title = it.title; }
+  doc.videos = doc.videos.filter((v) => findItem(doc, v.itemKey));
+  save(doc); return doc;
+});
+
+on('POST', '/api/courses/:id/export', async (p) => { const doc = course(p.id); buildExports(doc); save(doc); return doc; });
+on('POST', '/api/courses/:id/send', async (p) => {
+  const doc = course(p.id); const j = journey(doc);
+  const missing = STEPS.filter((s) => s.id !== 'deliver' && j[s.id].state !== 'done');
+  if (missing.length) throw bad(`Finish these steps first: ${missing.map((s) => `${s.n}. ${s.title}`).join('; ')}.`);
+  doc.decisions.push({ id: uid(4), gate: 'review', at: now(), note: 'Sent for quality review' }); save(doc); return doc;
+});
+
+/* ------------------------------- server ------------------------------- */
+
+const MIME: Record<string, string> = { '.png': 'image/png', '.mp3': 'audio/mpeg', '.mp4': 'video/mp4', '.vtt': 'text/vtt; charset=utf-8', '.srt': 'text/plain; charset=utf-8', '.zip': 'application/zip', '.json': 'application/json', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.webp': 'image/webp', '.webm': 'video/webm', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.wav': 'audio/wav' };
+
+function serveFile(req: IncomingMessage, res: ServerResponse, file: string) {
+  const st = statSync(file); const type = MIME[extname(file).toLowerCase()] ?? 'application/octet-stream';
+  const range = req.headers.range?.match(/bytes=(\d*)-(\d*)/);
+  if (range) {
+    const start = range[1] ? Number(range[1]) : 0; const end = range[2] ? Number(range[2]) : st.size - 1;
+    res.writeHead(206, { 'Content-Type': type, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1 });
+    createReadStream(file, { start, end }).pipe(res); return;
+  }
+  res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, 'Accept-Ranges': 'bytes' });
+  createReadStream(file).pipe(res);
+}
+
+const DIST = join(APP_DIR, 'dist');
+const server = createServer(async (req, res) => {
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  try {
+    if (url.pathname.startsWith('/library/')) {
+      const base = resolve(LIB_DIR);
+      const file = resolve(normalize(join(base, decodeURIComponent(url.pathname.slice('/library/'.length)))));
+      if (!file.startsWith(base) || !existsSync(file) || !statSync(file).isFile()) throw new HttpError(404, 'File not found.');
+      return serveFile(req, res, file);
+    }
+    if (url.pathname.startsWith('/files/')) {
+      const [, , id, ...rest] = url.pathname.split('/');
+      const base = resolve(filesDir(id));
+      const file = resolve(normalize(join(base, decodeURIComponent(rest.join('/')))));
+      if (!file.startsWith(base) || !existsSync(file) || !statSync(file).isFile()) throw new HttpError(404, 'File not found.');
+      return serveFile(req, res, file);
+    }
+    if (url.pathname.startsWith('/api/')) {
+      for (const r of routes) {
+        if (r.method !== req.method) continue;
+        const m = url.pathname.match(r.re); if (!m) continue;
+        const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+        return send(res, 200, await r.fn(params, req));
+      }
+      throw new HttpError(404, 'Unknown address.');
+    }
+    // production: serve the built app
+    if (existsSync(DIST)) {
+      const f = resolve(join(DIST, url.pathname));
+      return serveFile(req, res, f.startsWith(DIST) && existsSync(f) && statSync(f).isFile() ? f : join(DIST, 'index.html'));
+    }
+    throw new HttpError(404, 'Not found.');
+  } catch (e) {
+    const status = e instanceof HttpError ? e.status : 500;
+    if (status === 500) console.error(e);
+    send(res, status, { error: e instanceof Error ? e.message : String(e) });
+  }
+});
+
+warmPresenters();
+server.on('error', (e: NodeJS.ErrnoException) => {
+  if (e.code !== 'EADDRINUSE') throw e;
+  console.error(`\nPort ${SETTINGS.port} is already in use: RacikIlmu is probably already running in another window.\nClose that window (or press Ctrl+C there) and start again, or set RACIKILMU_PORT to a free port.\n`);
+  process.exit(1);
+});
+server.listen(SETTINGS.port, ENV.RACIKILMU_HOST ?? '127.0.0.1', () => {
+  console.log(`RacikIlmu server on http://localhost:${SETTINGS.port} · LLM ${SETTINGS.llmModel} via fal · data in ${courseDir('')}`);
+  if (!ENV.FAL_KEY) console.warn('FAL_KEY is missing in .env — AI steps will fail.');
+});

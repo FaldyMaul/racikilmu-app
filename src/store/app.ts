@@ -1,0 +1,93 @@
+/**
+ * Client state: a cache of course documents from the local server, toasts,
+ * and what the assistant is looking at. The server is the source of truth.
+ */
+import { create } from 'zustand';
+import type { CourseDoc, CourseSummary } from '../../shared/course.ts';
+
+export class ApiError extends Error {}
+
+export async function api<T = CourseDoc>(method: string, path: string, body?: unknown): Promise<T> {
+  let r: Response;
+  try {
+    r = await fetch(`/api${path}`, { method, headers: body ? { 'Content-Type': 'application/json' } : undefined, body: body ? JSON.stringify(body) : undefined });
+  } catch {
+    throw new ApiError('The RacikIlmu server is not running. Start it with “npm run dev”.');
+  }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new ApiError(j.error ?? `Something went wrong (${r.status}).`);
+  return j as T;
+}
+
+export interface Toast { id: string; text: string; tone?: 'success' | 'error' | 'info' }
+
+interface AppState {
+  docs: Record<string, CourseDoc>;
+  courses: CourseSummary[] | null;
+  toasts: Toast[];
+  assistantOpen: boolean;
+  scope: string;
+  scopeLabel: string;
+  /** Kinds of work whose progress the current page already shows (the floating tray leaves them out). */
+  onPage: string[];
+  showOnPage: (kind: string, on: boolean) => void;
+  /** What the current page is about (the scope to go back to). */
+  home: { scope: string; label: string };
+  loadCourses: () => Promise<void>;
+  load: (id: string) => Promise<CourseDoc | null>;
+  /** Call the server; on success the returned course replaces the cached one. Errors become a toast. */
+  act: (id: string, method: string, path: string, body?: unknown, done?: string) => Promise<CourseDoc | null>;
+  toast: (text: string, tone?: Toast['tone']) => void;
+  dismiss: (id: string) => void;
+  setScope: (scope: string, label: string, page?: boolean) => void;
+  setAssistantOpen: (open: boolean) => void;
+}
+
+const uid = () => Math.random().toString(36).slice(2, 9);
+
+export const useApp = create<AppState>()((set, get) => ({
+  docs: {},
+  courses: null,
+  toasts: [],
+  assistantOpen: false,
+  scope: 'course',
+  scopeLabel: 'The whole course',
+  home: { scope: 'course', label: 'The whole course' },
+  onPage: [],
+  showOnPage: (kind, on) => set((s) => ({ onPage: on ? [...s.onPage.filter((k) => k !== kind), kind] : s.onPage.filter((k) => k !== kind) })),
+  loadCourses: async () => {
+    try { set({ courses: await api<CourseSummary[]>('GET', '/courses') }); }
+    catch (e) { set({ courses: [] }); get().toast((e as Error).message, 'error'); }
+  },
+  load: async (id) => {
+    try {
+      const d = await api('GET', `/courses/${id}`);
+      const old = get().docs[id];
+      if (old && old.updatedAt === d.updatedAt && old.jobs.length === d.jobs.length && old.jobs[0]?.state === d.jobs[0]?.state) return old;
+      set((s) => ({ docs: { ...s.docs, [id]: d } })); return d;
+    }
+    catch (e) { get().toast((e as Error).message, 'error'); return null; }
+  },
+  act: async (id, method, path, body, done) => {
+    try {
+      const res = await api<CourseDoc | { doc: CourseDoc }>(method, `/courses/${id}${path}`, body);
+      const d = 'doc' in res ? res.doc : res;
+      set((s) => ({ docs: { ...s.docs, [id]: d } }));
+      if (done) get().toast(done, 'success');
+      return d;
+    } catch (e) { get().toast((e as Error).message, 'error'); return null; }
+  },
+  toast: (text, tone = 'info') => {
+    const id = uid();
+    set((s) => ({ toasts: [...s.toasts.slice(-2), { id, text, tone }] }));
+    window.setTimeout(() => get().dismiss(id), tone === 'error' ? 8000 : 4500);
+  },
+  dismiss: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  setScope: (scope, label, page) => set((s) => ({ ...(s.scope === scope && s.scopeLabel === label ? {} : { scope, scopeLabel: label }), ...(page ? { home: { scope, label } } : {}) })),
+  setAssistantOpen: (open) => set({ assistantOpen: open }),
+}));
+
+/** The course for the current route (cached), or undefined while loading. */
+export const useDoc = (id: string | undefined) => useApp((s) => (id ? s.docs[id] : undefined));
+export const runningJobs = (d?: CourseDoc) => d?.jobs.filter((j) => j.state === 'running') ?? [];
+export const isBusy = (d: CourseDoc | undefined, kindPrefix: string) => !!d?.jobs.some((j) => j.state === 'running' && j.kind.startsWith(kindPrefix));

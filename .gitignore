@@ -1,0 +1,11 @@
+node_modules
+dist
+*.local
+.vite
+*.tsbuildinfo
+server-data/
+
+# secrets: never commit. Keys live in .env locally and in the host's secret settings when deployed.
+.env
+.env.*
+!.env.example

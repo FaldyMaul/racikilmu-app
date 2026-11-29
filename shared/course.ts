@@ -1,0 +1,359 @@
+/**
+ * The course document: one JSON file per course on the local server.
+ * Shared by the server (Node, type-stripped) and the web app. Types only.
+ */
+
+export type BuildState = 'NOT_STARTED' | 'GENERATING' | 'DRAFT' | 'IN_REVIEW' | 'CHANGES_REQUESTED' | 'APPROVED' | 'FAILED';
+export type Bloom = 'Remember' | 'Understand' | 'Apply' | 'Analyze' | 'Evaluate' | 'Create';
+export type ItemType =
+  | 'reading_material' | 'glossary' | 'video_lecture' | 'interactive_quiz' | 'guided_activity'
+  | 'interactive_poll' | 'discussion_forum' | 'embedded_interactive_app'
+  | 'capstone_project' | 'spoken_interview' | 'case_study' | 'enrichment_assessment';
+
+export type SourceRole = 'curriculum' | 'book' | 'article' | 'app' | 'figure' | 'dataset' | 'notes' | 'index' | 'other';
+export type SourceStatus = 'ready' | 'link_only' | 'unsupported' | 'empty';
+
+export interface SourceDoc {
+  id: string;
+  title: string;
+  role: SourceRole;
+  kind: 'file' | 'link';
+  status: SourceStatus;
+  relPath?: string;          // relative to its root
+  root?: string;
+  ext?: string;
+  bytes?: number;
+  sha256?: string;
+  words?: number;
+  pages?: number;
+  excerpt?: string;          // first lines, for display
+  url?: string;              // for links (never fetched)
+  lecturerOnly?: boolean;    // answer keys and solutions: never cited in student text, never in the student package
+}
+
+/** A source the assistant may quote and list in a reading's references. Link lists, notes, figures and lecturer-only files are not. */
+export const citeable = (s: SourceDoc) => s.status === 'ready' && s.kind === 'file' && !['figure', 'index', 'notes'].includes(s.role) && !s.lecturerOnly;
+
+export interface GapDoc { id: string; severity: 'must' | 'important' | 'check' | 'minor'; title: string; detail: string; status: 'open' | 'handled' }
+
+export interface SubCompetency { id: string; title: string; weight: number; bloom: Bloom; indicator: string; struggling: string }
+export interface Competency { id: string; title: string; weight: number; description: string; subs: SubCompetency[] }
+export interface Clo { id: string; bloom: string; text: string }
+export interface Cpmk { id: string; bloom: string; text: string; passing: string; weeks: number[]; competencies: string[] }
+export interface Choice { id: string; topic: string; options: { id: 'curriculum' | 'standard'; label: string; detail: string }[]; decided?: 'curriculum' | 'standard' }
+export interface Design {
+  summary: string;
+  clo: Clo[];
+  cpmk: Cpmk[];
+  competencies: Competency[];
+  phases: { name: string; weeks: number[]; focus: string }[];
+  choices: Choice[];
+  rules: { week: number; text: string }[];
+  generatedAt: string;
+  notes: string[];            // automatic fixes the server made (e.g. weights normalised)
+}
+
+export interface Item {
+  key: string;                // stable, e.g. "1.2A"
+  type: ItemType;
+  title: string;
+  minutes: number;
+  points: number;
+  bloom: Bloom;
+  cpmk: string;
+  mainCompetency: string;     // sub-competency id
+  alsoCompetencies: string[];
+  outcomes: string[];
+  description: string;        // what the item must cover
+  sources: string[];          // source ids
+  why?: string;               // what this item does for students this week (why it is in the mix)
+}
+
+export interface Week {
+  week: number;
+  phase: string;
+  title: string;
+  question: string;           // the question this week answers
+  competencies: string[];     // sub-competency ids
+  budget: number;             // minutes
+  finalWeek: boolean;
+  items: Item[];
+  mixWhy?: string;            // why this week has this mix of items (plain words, for the lecturer)
+}
+
+export interface OutlineChange { id: string; at: string; text: string; itemKey?: string }
+export interface Outline {
+  weeks: Week[];
+  generatedAt: string;
+  draft: number;              // draft counter since last approval
+  approved?: { version: number; at: string; hash: string; weeksJson: string };
+  changes: OutlineChange[];
+  history: string[];          // JSON snapshots for undo (latest last)
+}
+
+export interface Check { id: string; name: string; what: string; ok: boolean; level: 'ok' | 'check' | 'fix'; detail: string; itemKeys?: string[] }
+export interface Finding { severity: 'fix' | 'check' | 'note'; itemKey?: string; text: string }
+
+export interface ContentWeek {
+  state: BuildState;
+  items: Record<string, { markdown: string; words: number; generatedAt: string }>;
+  checks?: Check[];
+  review?: { summary: string; findings: Finding[] };
+  approvedAt?: string;
+  error?: string;
+}
+
+export type VideoStep = 'storyboard' | 'check' | 'slides' | 'voice' | 'assemble' | 'approve';
+export type StepState = 'NOT_STARTED' | 'RUNNING' | 'WAITING' | 'DONE' | 'FAILED';
+/* ------------------------------ video studio ------------------------------ */
+
+export type PresenterId = 'arman' | 'hermawan';
+export type AvatarSide = 'left' | 'right' | 'none';
+export type AvatarFrame = 'waist' | 'bust';
+export type RenderMode = 'image' | 'html';
+/** How a slide is laid out when the video is built with HTML/CSS. */
+export type SlideLayout =
+  // text
+  | 'title' | 'bullets' | 'cards' | 'compare' | 'steps' | 'stat' | 'quote' | 'summary'
+  // data and diagrams
+  | 'chart' | 'statgrid' | 'flow' | 'hub' | 'matrix' | 'timeline' | 'before_after' | 'diagram'
+  // literature
+  | 'framework' | 'figure'
+  // case simulation beats (full screen, no presenter)
+  | 'evidence' | 'trap' | 'race' | 'world3d' | 'formula' | 'table';
+
+export type DesignSystem = 'atelier' | 'executive' | 'midnight' | 'editorial';
+export type PaletteId = 'navy_coral' | 'navy_red' | 'indigo_violet' | 'teal_amber' | 'forest_gold' | 'charcoal_orange';
+export type Motion = 'calm' | 'lively' | 'still';
+export interface Theme { system: DesignSystem; palette: PaletteId; motion: Motion }
+/** How a worked example is drawn: 2D motion graphics, a 3D world, a world of blocks, or a whiteboard. */
+export type CaseLook = 'motion' | 'world3d' | 'blocks' | 'whiteboard';
+/** Ideas joined by labelled arrows (drawn as SVG). */
+export interface Diagram { nodes: { id: string; label: string; icon?: string; note?: string }[]; edges: { from: string; to: string; label?: string }[] }
+
+/** One number shown on screen (charts, tiles, races). */
+export interface Datum { label: string; value: number; note?: string }
+export interface ChartData { type: 'bar' | 'line' | 'donut'; unit?: string; series: Datum[]; source?: string }
+
+/**
+ * A framework or model from the literature, kept with its exact elements (Framework Fidelity Pack).
+ * display: MODULE_DRAWN = redraw from the elements with a citation; MODULE_OWN = the module's own;
+ * INTERNAL_ONLY = the original may never be shown; NARRATION_ONLY = no diagram.
+ */
+export interface FrameworkDoc {
+  id: string;
+  name: string;
+  source: string;
+  display: 'MODULE_DRAWN' | 'MODULE_OWN' | 'INTERNAL_ONLY' | 'NARRATION_ONLY';
+  layout: 'hub' | 'chain' | 'cycle' | 'grid' | 'groups' | 'list' | 'lanes' | 'formula' | 'diamond' | 'matrix' | 'pyramid';
+  hub?: string;
+  formula?: string;
+  elements: { label: string; en?: string; group?: string }[];
+  rules: string[];
+  weeks: number[];
+  drawingUrl?: string;        // the pack's own module drawing (SVG), when it has one
+  origin: 'pack' | 'extracted';
+  verified: boolean;          // the lecturer checked it against the source
+}
+export interface FactDoc { id: string; claim: string; source: string; caution?: string }
+
+export interface SlideAvatar {
+  side: AvatarSide;
+  frame: AvatarFrame;
+  pose: string;               // loop id, e.g. "explain_one"
+  recommended: boolean;       // true while it still follows the app's recommendation
+}
+export interface SlideItem { icon: string; title: string; text: string }
+
+export interface VoiceChoice { kind: 'preset' | 'generic' | 'custom'; id: string; label: string }
+export interface SubtitleStyle {
+  burnIn: boolean;            // drawn into the picture (always also delivered as a separate subtitle file)
+  y: number;                  // vertical centre in the 1920x1080 frame
+  size: 's' | 'm' | 'l';
+  box: 'dark' | 'light' | 'none';
+}
+export interface OverlayItem {
+  id: string;
+  assetId: string;
+  x: number; y: number; w: number;   // pixels in the 1920x1080 frame (top-left corner, width)
+  opacity: number;                   // 0..1
+  hideOnTitle: boolean;
+}
+export interface VideoStyle {
+  mode: RenderMode;
+  presenter: PresenterId | 'none';
+  voice: VoiceChoice;
+  subtitles: SubtitleStyle;
+  overlays: OverlayItem[];
+  outro: boolean;
+  setupDone: boolean;         // the lecturer confirmed the setup once
+  theme?: Theme;              // design system, colour palette and motion of the designed slides
+}
+/** A picture the lecturer can place on the video: built-in logos or their own uploads. */
+export interface AssetDoc { id: string; label: string; url: string; w: number; h: number; builtIn: boolean }
+export interface CustomVoice { id: string; label: string; createdAt: string; sampleUrl?: string }
+
+export interface Slide {
+  n: number;
+  kind: 'title' | 'concept' | 'case' | 'summary';
+  title: string;
+  bullets: string[];
+  narration: string;          // spoken, English
+  subtitle?: string;          // Indonesian translation
+  teachingJob: string;
+  layout?: SlideLayout;       // HTML/CSS look
+  items?: SlideItem[];        // cards, steps or comparison columns (HTML look)
+  stat?: { value: string; label: string };
+  eyebrow?: string;           // small label above the title (designed look)
+  chart?: ChartData;          // chart, statgrid, race, world3d
+  table?: { head: string[]; rows: string[][] };
+  formula?: { parts: Datum[]; op: '+' | '-' | 'x' | '/'; result: Datum };
+  trap?: { myth: string; reality: string };
+  diagram?: Diagram;          // connections slide
+  caseLook?: CaseLook;        // worked-example scenes: how the example is drawn
+  frameworkId?: string;       // framework slide
+  figureSourceId?: string;    // figure slide: an admitted picture from the references
+  block?: 'case';             // part of a worked example (full screen, no presenter)
+  refs?: string[];            // ids of the course files this slide is based on
+  lookWhy?: string;           // why this look was chosen (plain words, for the lecturer)
+  suggest?: { layout: SlideLayout; why: string };  // a better look the assistant recommends (not applied yet)
+  caseTitle?: string;         // first beat of a case simulation
+  avatar?: SlideAvatar;
+  imageUrl?: string;
+  htmlUrl?: string;
+  audioUrl?: string;
+  audioSec?: number;
+  voiceId?: string;           // the voice the audio was recorded with
+}
+export interface VideoDoc {
+  id: string;                 // "V1A"
+  week: number;
+  itemKey: string;
+  title: string;
+  steps: Record<VideoStep, StepState>;
+  slides: Slide[];
+  checks?: Check[];
+  videoUrl?: string;
+  vttUrl?: string;
+  durationSec?: number;
+  error?: string;
+  style?: VideoStyle;         // only when this video differs from the course style
+  built?: { mode: RenderMode; voiceId: string; presenter: PresenterId | 'none'; at: string };
+  /** Choices made before planning: worked example and whether to make the video right after the plan is approved. */
+  setup?: { caseLook: CaseLook | 'none'; caseFocus?: string; autoMake: boolean; at: string };
+  /** The assistant's recommendations for the whole video, shown above the canvas while the plan is checked. */
+  plan?: { summary: string; theme?: Theme; themeWhy?: string; caseAfter?: number; caseWhy?: string; caseFocus?: string; at: string };
+}
+
+export interface Question {
+  id: string;
+  type: 'mc' | 'tf' | 'multi';
+  difficulty: 'easy' | 'medium' | 'hard';
+  bloom: Bloom;
+  competency: string;
+  text: string;
+  options: { id: string; text: string; correct: boolean }[];
+  explanation: string;
+}
+export interface QuizWeek { state: BuildState; questions: Question[]; checks?: Check[]; approvedAt?: string; error?: string }
+
+export type FinalKind = 'capstone_project' | 'spoken_interview' | 'case_study' | 'enrichment_assessment';
+export interface FinalBranch {
+  kind: FinalKind;
+  label: string;
+  selected: boolean;
+  points: number;
+  state: BuildState;
+  markdown?: string;
+  rubric?: { criterion: string; weight: number; levels: string[] }[];
+  competencies?: string[];    // competency (domain) ids this part assesses
+  outcomes?: string[];        // what students show in this part (course language)
+  error?: string;
+}
+
+export interface Decision { id: string; gate: 'sources' | 'outline' | 'sample_week' | 'review'; at: string; note: string; version?: number }
+
+export interface JobDoc {
+  id: string;
+  kind: string;
+  label: string;
+  state: 'running' | 'done' | 'failed';
+  progress: number;
+  steps: { label: string; state: 'pending' | 'running' | 'done' | 'failed' }[];
+  startedAt: string;
+  finishedAt?: string;
+  error?: string;
+  /** Expected duration in seconds, learned from earlier runs of the same kind of work. */
+  estimateSec?: number;
+}
+
+export interface AssistantMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  scope: string;
+  scopeLabel: string;
+  at: string;
+  suggestion?: {
+    field: string;
+    before: string;
+    after: string;
+    why: string;
+    status: 'proposed' | 'applied' | 'dismissed';
+    patch: { kind: 'item'; key: string; field: 'title' | 'description' | 'outcome'; index?: number } | { kind: 'slide'; video: string; n: number; field: 'narration' | 'title' | 'bullets' | 'design' } | { kind: 'video'; video: string; field: 'theme' }
+      | { kind: 'week'; week: number; field: 'rewrite' | 'plan' }
+      | { kind: 'item_rewrite'; key: string }
+      | { kind: 'design'; target: 'competency' | 'sub' | 'clo' | 'cpmk' | 'rule' | 'summary'; id: string; field: string };
+  };
+}
+
+export interface CourseProfile {
+  videosPerWeek: number;
+  minMinutes: number;
+  maxMinutes: number;
+  voiceLanguage: 'en-US' | 'id-ID';
+  subtitleLanguage: 'id-ID' | 'en-US';
+  presenter: false;           // lip-synced presenter is switched off for now
+  weeklyQuizPct: number;
+  finalPct: number;
+  voiceId: string;
+  videoWeeks?: number[];      // weeks whose videos are made in this round; empty or missing = all weeks
+}
+
+export interface CourseDoc {
+  id: string;
+  title: string;
+  code: string;
+  sks: number;
+  weeksCount: number;
+  language: 'id-ID' | 'en-US';
+  audience: string;
+  createdAt: string;
+  updatedAt: string;
+  profile: CourseProfile;
+  roots: string[];
+  /** The course's own folder of uploaded files (one of the roots); shown as "Uploaded files", never as a server path. */
+  uploadRoot?: string;
+  sources: SourceDoc[];
+  gaps: GapDoc[];
+  design?: Design;
+  outline?: Outline;
+  content: Record<string, ContentWeek>;
+  videos: VideoDoc[];
+  quizzes: Record<string, QuizWeek>;
+  final: { branches: FinalBranch[] };
+  decisions: Decision[];
+  jobs: JobDoc[];
+  assistant: AssistantMessage[];
+  usage: { llmCalls: number; llmCostUsd: number; images: number; speechClips: number };
+  exports?: { at: string; packages: { id: string; label: string; files: number; url: string }[] };
+  videoStyle?: VideoStyle;
+  assets?: AssetDoc[];        // the lecturer's own uploads (built-in logos come from the library)
+  frameworks?: FrameworkDoc[];
+  facts?: FactDoc[];
+}
+
+export interface CourseSummary {
+  id: string; title: string; code: string; sks: number; weeksCount: number; language: string; updatedAt: string;
+  stepsDone: number; nextStep: string;
+}
