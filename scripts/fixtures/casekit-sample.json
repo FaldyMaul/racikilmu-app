@@ -1,0 +1,98 @@
+{
+  "title": "Kit preview (practice situation, not course content)",
+  "slides": [
+    {
+      "layout": "evidence", "title": "A busy Lebaran month that ran out of cash", "audioSec": 15,
+      "caseTitle": "Kue Kering Bu Sari",
+      "caseSource": { "kind": "scenario" },
+      "narration": "Imagine you run a small cookie business before Lebaran. Orders pour in, the oven runs all day, and on paper the month is very profitable. Yet by the third week there is no cash left to pay the flour supplier.",
+      "bullets": ["Profit on paper, an empty cash box in real life."],
+      "chart": { "type": "bar", "unit": "jars", "series": [ { "label": "jars ordered", "value": 420 }, { "label": "jars paid so far", "value": 150 } ] },
+      "scene": {
+        "props": [
+          { "id": "buyers", "kind": "crowd", "count": 5, "row": "front" },
+          { "id": "phone", "kind": "phone", "row": "mid" },
+          { "id": "oven", "kind": "oven", "row": "back" },
+          { "id": "jars", "kind": "jars", "count": 8, "row": "mid" }
+        ],
+        "actions": [
+          { "at": 0.1, "do": "flow", "from": "buyers", "to": "phone", "item": "dot", "rate": 3, "until": 0.9 },
+          { "at": 0.3, "do": "fill", "target": "jars", "from": 0.1, "to": 1 },
+          { "at": 0.4, "do": "label", "target": "jars", "text": "Jars ordered", "value": 420, "tone": "coral" }
+        ]
+      }
+    },
+    {
+      "layout": "scene", "title": "Goods go out now, money comes in later", "audioSec": 18,
+      "caseTitle": "Kue Kering Bu Sari", "caseSource": { "kind": "scenario" },
+      "narration": "Here is what happens. The supplier truck delivers flour and butter, and must be paid at once. The jars go out to resellers, but they pay after Lebaran. So the cash tank drains while the orders keep growing.",
+      "scene": {
+        "props": [
+          { "id": "truck", "kind": "truck", "row": "back", "tone": "sand" },
+          { "id": "kitchen", "kind": "factory", "row": "back" },
+          { "id": "cashbox", "kind": "tank", "row": "mid", "tone": "good" },
+          { "id": "jars", "kind": "jars", "count": 6, "row": "mid" },
+          { "id": "resellers", "kind": "shop", "row": "back" },
+          { "id": "queue", "kind": "counter", "row": "front" }
+        ],
+        "actions": [
+          { "at": 0.08, "do": "move", "target": "truck", "to": "kitchen", "until": 0.3 },
+          { "at": 0.25, "do": "label", "target": "truck", "text": "Pay suppliers now", "tone": "bad" },
+          { "at": 0.3, "do": "flow", "from": "cashbox", "to": "truck", "item": "cash", "rate": 2, "until": 0.75, "tone": "bad" },
+          { "at": 0.32, "do": "fill", "target": "cashbox", "from": 0.9, "to": 0.15 },
+          { "at": 0.45, "do": "flow", "from": "jars", "to": "resellers", "item": "box", "rate": 2, "until": 0.95 },
+          { "at": 0.5, "do": "label", "target": "resellers", "text": "Pay after Lebaran", "tone": "amber" },
+          { "at": 0.55, "do": "queue", "target": "queue", "count": 6 },
+          { "at": 0.72, "do": "alert", "target": "cashbox" },
+          { "at": 0.74, "do": "label", "target": "cashbox", "text": "Cash left", "tone": "bad" }
+        ],
+        "chips": [ { "text": "Cash out: now", "tone": "bad", "at": 0.35 }, { "text": "Cash in: later", "tone": "amber", "at": 0.55 } ]
+      }
+    },
+    {
+      "layout": "trap", "title": "Profit is not cash", "audioSec": 14,
+      "caseTitle": "Kue Kering Bu Sari", "caseSource": { "kind": "scenario" },
+      "narration": "The tempting idea is that a profitable month means money in the bank. But profit counts sales when they are made, and cash counts money when it arrives. The scale tips the wrong way.",
+      "trap": { "myth": "A profitable month means there is cash to pay the bills.", "reality": "Cash arrives later than profit: the bills come first." },
+      "scene": {
+        "props": [
+          { "id": "profit", "kind": "chart", "count": 4, "row": "mid", "tone": "good" },
+          { "id": "scale", "kind": "scale", "row": "mid" },
+          { "id": "cash", "kind": "coins", "count": 4, "row": "mid" },
+          { "id": "bills", "kind": "documents", "count": 3, "row": "front" }
+        ],
+        "actions": [
+          { "at": 0.1, "do": "label", "target": "profit", "text": "Profit", "tone": "good" },
+          { "at": 0.35, "do": "tip", "target": "scale", "side": "left" },
+          { "at": 0.45, "do": "focus", "target": "cash", "until": 0.8 },
+          { "at": 0.55, "do": "stamp", "target": "profit", "mark": "x" },
+          { "at": 0.6, "do": "label", "target": "bills", "text": "Bills due", "tone": "bad" }
+        ]
+      }
+    },
+    {
+      "layout": "ledger", "title": "The numbers of the month", "audioSec": 13,
+      "caseTitle": "Kue Kering Bu Sari", "caseSource": { "kind": "scenario" },
+      "narration": "Line by line: four hundred and twenty jars ordered, but only one hundred and fifty paid so far, while every supplier bill was paid in cash.",
+      "ledger": { "rows": [
+        { "value": "420", "label": "Jars ordered", "where": "this week's reading" },
+        { "value": "150", "label": "Jars paid so far", "note": "key: the cash that really came in", "where": "this week's reading" },
+        { "value": "100%", "label": "Supplier bills paid in cash", "where": "this week's reading" }
+      ] },
+      "bullets": ["Plan cash by when money arrives, not by when you sell."]
+    },
+    {
+      "layout": "formula", "title": "Cash at the end of the month", "audioSec": 13,
+      "caseTitle": "Kue Kering Bu Sari", "caseSource": { "kind": "scenario" },
+      "narration": "Start with the cash at the beginning, add what customers actually paid, take away what went out to suppliers.",
+      "formula": { "parts": [ { "label": "Cash at the start", "value": 5000000 }, { "label": "Paid by customers", "value": 7500000 }, { "label": "Paid to suppliers", "value": -14000000 } ], "op": "+", "result": { "label": "Cash at the end", "value": -1500000 } },
+      "bullets": ["A negative end balance means a bill you cannot pay."]
+    },
+    {
+      "layout": "table", "title": "Your turn: check your own cash timing", "audioSec": 12,
+      "caseTitle": "Kue Kering Bu Sari", "caseSource": { "kind": "scenario" },
+      "narration": "Now your own business. When do you pay, when do you get paid, and what is your lowest cash point in the busy month?",
+      "table": { "head": ["Check", "Bu Sari", "Your business"], "rows": [ ["When you pay suppliers", "At delivery", "?"], ["When customers pay", "After Lebaran", "?"], ["Lowest cash point", "Week 3", "?"] ] }
+    }
+  ]
+}

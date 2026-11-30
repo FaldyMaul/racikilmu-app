@@ -15,10 +15,13 @@ import { image, llmJson, speech } from './fal.ts';
 import { filesDir, fileUrl } from './store.ts';
 import { findItem, system, weekSection } from './pipeline.ts';
 import { CASE_LAYOUTS, LAYOUT_GROUPS, PALETTES, SYSTEMS } from '../shared/themes.ts';
-import type { CaseLook, Theme } from '../shared/course.ts';
+import type { CaseLook, CaseSource, RealCase, Theme } from '../shared/course.ts';
+import { cleanScene, kitGuide, sceneNumbers } from '../shared/casekit.ts';
+import { findRealCases, numbersIn } from './cases.ts';
+import { SCENE_LAYOUTS } from './case_scene.ts';
 import { ENV, words } from './util.ts';
 import type { JobCtl } from './store.ts';
-import { FRAMES, LIB_DIR, OUTRO_SRC, PRESENTERS, builtInAssets, ensurePose, keyFilter, voiceSpec } from './library.ts';
+import { FRAMES, LIB_DIR, PRESENTERS, builtInAssets, ensurePose, keyFilter, outroFile, voiceSpec } from './library.ts';
 import { Capture, ICONS, captureSlide, ensureFonts, ensureVendor, needsWebgl, slidePage, treeRssMb } from './slides_html.ts';
 import { WPM, defaultLayout, estSec, pictureBox, recommendedStyle, slideDur } from '../shared/video.ts';
 import { parseAmount } from '../shared/numbers.ts';
@@ -82,6 +85,17 @@ export function prepareVideoDocs(doc: CourseDoc) {
     // a made video whose link was cleared stays watchable while it is remade
     if (!v.videoUrl && existsSync(join(dirOf(doc, v), `${v.id}.mp4`))) { v.videoUrl = fileUrl(doc.id, `videos/${v.id}/${v.id}.mp4`); v.vttUrl = fileUrl(doc.id, `videos/${v.id}/${v.id}.vtt`); }
     if (v.slides.some((s) => !s.avatar)) recommendAvatars(v, styleOf(doc, v));
+    // worked examples made before round 8 said "fictional teaching case" on screen: take the label off (and from the
+    // narration while no voice was recorded for it yet)
+    let relabel = false;
+    for (const s of v.slides) if (s.block === 'case') {
+      const fix = (t?: string) => { if (!t) return t; const u = unlabel(t.replace(/\s*·\s*fictional teaching case/gi, '')); if (u !== t) relabel = true; return u; };
+      s.caseTitle = fix(s.caseTitle); s.eyebrow = fix(s.eyebrow);
+      if (s.chart?.source) s.chart.source = fix(s.chart.source);
+      if (s.table) s.table.head = s.table.head.map((h) => fix(h.replace(/\s*\((fictional|fiktif)\)/gi, '')) ?? h);
+      if (!s.audioUrl) s.narration = fix(s.narration) ?? s.narration;
+    }
+    if (relabel && v.slides.some((s) => s.htmlUrl)) writeHtml(doc, v);
     if (styleOf(doc, v).mode === 'html' && v.slides.some((s) => !s.htmlUrl)) writeHtml(doc, v);
   }
 }
@@ -139,7 +153,7 @@ export async function makeStoryboard(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   const j = await llmJson<{ slides: (Omit<Slide, 'n'>)[] }>(doc, {
     system: system(doc, 'the video producer (Sinema)'),
     prompt: `Write the storyboard for a short lecture video: "${f.item.title}" (week ${v.week}, "${f.week.title}").
-${partB ? 'This is part B: apply the idea to one worked case. Spend 3 or 4 slides walking through the case step by step with numbers; say clearly it is a fictional example if it is invented.' : 'This is part A: explain the core concept clearly, with one short example.'}
+${partB ? 'This is part B: apply the idea to one worked case. Spend 3 or 4 slides walking through the case step by step with numbers; prefer a real case from the sources and say where it comes from; if the sources have none, introduce a practice situation with "Imagine…" (never call it fictional).' : 'This is part A: explain the core concept clearly, with one short example.'}
 What it must cover: ${f.item.description}
 Outcomes: ${f.item.outcomes.join(' / ')}
 
@@ -240,6 +254,7 @@ export function storyboardChecks(doc: CourseDoc, v: VideoDoc): Check[] {
   const { minMinutes, maxMinutes } = doc.profile;
   // Numbers on screen must come from the course files (number registry rule).
   const corpus = sourceCorpus(doc, v.week);
+  for (const s of v.slides) for (const q of s.caseSource?.quotes ?? []) for (const m of q.match(/\d[\d.,]*/g) ?? []) for (const k of normNum(m)) corpus.add(k);
   const unsourced = v.slides.filter((s) => screenNumbers(s).some((x) => !corpus.has(x)));
   const fwUnchecked = v.slides.filter((s) => s.layout === 'framework' && !(doc.frameworks ?? []).find((f) => f.id === s.frameworkId)?.verified);
   // a calculation, chart or key result that shows no numbers at all (usually numbers the app could not read)
@@ -296,54 +311,119 @@ export function screenNumbers(s: Slide): string[] {
   for (const m of text.match(/\d[\d.,]*/g) ?? []) { const k = normNum(m); if (Number(k[1] ?? k[0]) >= 10) vals.push(k[1] ?? k[0]); }
   // formula results are computed by the app, so only the inputs need a source
   for (const d of [...(s.chart?.series ?? []), ...(s.formula?.parts ?? [])]) if (Math.abs(d.value) >= 10) vals.push(String(Math.abs(Number(d.value))));
+  for (const t of [...sceneNumbers(s.scene), ...(s.ledger?.rows ?? []).flatMap((r) => [r.value, r.label, r.note ?? ''])]) for (const m of t.match(/\d[\d.,]*/g) ?? []) { const k = normNum(m); if (Number(k[1] ?? k[0]) >= 10) vals.push(k[1] ?? k[0]); }
   return [...new Set(vals)];
 }
 
 /**
- * A case simulation (Module 10/11): 4-6 full-screen beats without the presenter, inserted into the video.
- * Every number must come from the week's sources; the arithmetic of formula beats is checked.
+ * A worked example (Module 10/11 case simulation): 4-6 full-screen beats without the presenter, inserted into the video.
+ * A REAL case comes first: the app looks for one in the lecturer's own references (server/cases.ts; every fact is
+ * checked word for word). Without one, the example is a practice situation introduced with "Imagine…" (never labelled
+ * "fictional"). Every number must come from the case's checked facts or the week's sources; formula arithmetic is checked.
  */
 const LOOK_HINT: Record<CaseLook, string> = {
+  scene: '',
   motion: 'It is drawn as flat 2D motion graphics (cards, counting numbers, drawn arrows). Any beat type fits.',
   world3d: 'It is drawn as a 3D world: values become 3D columns the camera moves around. Prefer beats with 3-8 comparable values (race, world3d, evidence).',
   blocks: 'It is drawn as a world of blocks: every value becomes a tower of blocks. Prefer countable values (units sold, customers, months, rupiah) and 3-8 values per comparison (race, world3d, evidence).',
   whiteboard: 'It is drawn on a whiteboard by a marker while the lecturer talks. Prefer a clear calculation (formula) and a step-by-step line of reasoning; keep on-screen words very short.',
 };
+const SCENE_GUIDE = `Beats, in this order (4-6 beats):
+1. "evidence": the case first. "title" = the headline result (max 9 words); "chart": {"unit": "...", "series": [2-4 {"label", "value", "note"}]} = the key numbers: real quantities from the facts (counts, money, percentages, times), never 1 as a stand-in for a category; when the case has no such numbers, give "series": []; "bullets": [one line, max 14 words]; "scene" = the case's setting as a small world (props only need to appear; it is shown beside the card).
+2. "scene": what happens, shown as a living world: the people, places and things of the case, and the motions that show the mechanism (money, goods, customers or data moving; a queue growing; a tank draining; a problem flashing). "chips": 0-2 short lines along the bottom.
+3. "trap": the tempting mistake. "trap": {"myth": "the tempting wrong idea, one sentence", "reality": "what the case shows, one sentence"}; "scene" where the mistake happens (use "alert", then "shatter" or "stamp" x on the wrong thing).
+4. "ledger": one number per line. "ledger": {"rows": [3-5 {"value": "as shown, e.g. 17 or Rp 2.4 billion or 43%", "label": "max 6 words", "note": "max 10 words, optional", "where": "the page of the fact, e.g. p. 31"}]}: only numbers written in the facts (never a count you made yourself); "bullets": [the lesson in one sentence]. Mark the key row with "note" starting "key:".
+5. optional "formula" when the case has a calculation: {"parts": [2-3 {"label","value"}], "op": "+" | "-" | "x" | "/", "result": {"label","value"}}; money going out in a sum is a NEGATIVE part.
+6. "table": your turn. "table": {"head": ["Check", "<case name>", "Your own business"], "rows": [3-4 rows: [the check, what the case did, "?"]]}.
+SCENES ("scene": {"props": [...], "actions": [...], "chips": [...]}):
+- 4-9 props that stand for the real things of the case, listed left to right in the order the story flows; "row": "back" for buildings and systems, "front" for people. Prop: {"id": "short", "kind": one of the kinds below, "row", "tone", "count", "label" (optional)}.
+- 6-10 actions per scene, with at least 2 "label"s and at least 1 "flow" (something must visibly move); "at" is the share of the beat's narration (0.4 = when 40% has been spoken): show each thing when the narration mentions it. A "focus" always has an "until" (at + 0.2 to 0.35). Labels max 4 words; a number on a label must be one of the case's facts.
+${kitGuide()}`;
 
-export async function makeCaseSim(doc: CourseDoc, v: VideoDoc, focus: string, look: CaseLook = 'motion'): Promise<Slide[]> {
+function finishBeat(s: Slide, b: any) {
+  applyDesign(s, b);
+  // a race needs at least three runners; with fewer it is an evidence card
+  const nv = s.chart?.series.length ?? 0;
+  if (s.layout === 'world3d' && nv < 4) s.layout = nv >= 3 ? 'race' : 'evidence';
+  if (s.layout === 'race' && nv < 3) s.layout = 'evidence';
+  // formula beats: the shown result must be the arithmetic of the parts
+  if (s.formula && s.formula.parts.length >= 2) {
+    const vs = s.formula.parts.map((p) => p.value); const op = s.formula.op;
+    const r = vs.slice(1).reduce((a, x) => (op === '+' ? a + x : op === '-' ? a - x : op === 'x' ? a * x : x ? a / x : a), vs[0]);
+    s.formula.result.value = Math.round(r * 100) / 100;
+  }
+}
+/** Words a lecturer never wants students to hear: an example is a real case (cited) or an "imagine…" situation. */
+export const unlabel = (t: string) => t
+  .replace(/\s*\(?\b(this is )?(a |an )?(fictional|fictitious|made-up|hypothetical) (teaching )?(case|example|company|scenario|business)\b\)?[.,:;]?/gi, '')
+  .replace(/\s*\(?\bcontoh (kasus )?fiktif\b\)?[.,:;]?/gi, '').replace(/\s{2,}/g, ' ').replace(/^[\s:;,.·-]+/, '').trim();
+
+/**
+ * The real case to use: the one the lecturer picked, else the best one found earlier, else search now (one AI call).
+ * Returns null when the references hold no real case (the example then becomes an "imagine…" situation).
+ */
+export async function chooseCase(doc: CourseDoc, v: VideoDoc, focus: string, caseId?: string): Promise<RealCase | null> {
+  if (caseId === 'scenario') return null;
+  if (caseId) { const c = v.cases?.found.find((x) => x.id === caseId); if (c) return c; }
+  if (!v.cases || (focus && v.cases.focus !== focus)) v.cases = await findRealCases(doc, v, focus);
+  return v.cases.found[0] ?? null;
+}
+
+export async function makeCaseSim(doc: CourseDoc, v: VideoDoc, focus: string, look: CaseLook = 'scene', caseId?: string): Promise<Slide[]> {
   const f = findItem(doc, v.itemKey);
   const reading = Object.entries(doc.content[v.week]?.items ?? {}).find(([k]) => f?.week.items.find((i) => i.key === k)?.type === 'reading_material')?.[1].markdown ?? '';
-  const j = await llmJson<{ caseTitle: string; fictional: boolean; beats: any[] }>(doc, {
-    system: system(doc, 'the case-simulation producer (Sinema)'),
-    prompt: `Design a short case simulation for the lecture video "${v.title}" (week ${v.week}): 4 to 6 full-screen beats that let students watch the idea work on one concrete case.
-Story arc: the result first (evidence) → the tempting mistake (trap) → the comparison or data (race or world3d) → how the number is calculated (formula) → transfer to the student's own decision (table).
-${focus ? `The lecturer asks: ${focus}` : ''}
-${LOOK_HINT[look]}
-Use the case and the numbers from the SOURCES only. Write every value as a plain number (50000000, not "Rp50,000,000") and put the unit in "unit". If the case in the sources is invented, set "fictional": true and say "a fictional teaching case" once in the first narration. Never invent statistics, sources or company facts.
-Narration is spoken English; all on-screen text English. Students get Indonesian subtitles.
-${CASE_GUIDE}
-Return JSON: {"caseTitle": "max 5 words", "fictional": true, "beats": [{"layout": "evidence", "title": "...", "narration": "...", "bullets": [], "chart": {...}}]}
+  const real = await chooseCase(doc, v, focus, caseId);
+  const caseBlock = real
+    ? `THE CASE (real, from the lecturer's reference "${real.source}", ${real.where}): ${real.name}. ${real.summary}
+Setting to draw: ${real.setting}
+CHECKED FACTS (use only these numbers; "where" = the page to show):
+${real.facts.map((x) => `- ${x.text} (where: ${x.where}; the reference says: "${x.quote}")`).join('\n')}
+PASSAGE: ${(real.excerpt ?? '').slice(0, 2500)}
+Name the source naturally once in the first beat's narration (for example "as the ${real.source} reports"). Do not add facts that are not above.`
+    : `There is no real case in the lecturer's references for this. Build a short practice situation from the reading below: introduce it with "Imagine…" in the first narration (for example "Imagine you run a small bakery…"), give the people and the business everyday Indonesian names, and use only numbers from the reading. Never call it fictional, made-up or hypothetical. In "ledger" rows put "where": "this week's reading".`;
+  const scene = look === 'scene';
+  const j = await llmJson<{ caseTitle: string; beats: any[] }>(doc, {
+    system: system(doc, 'the worked-example director (Sinema)'),
+    prompt: `Design a worked example for the lecture video "${v.title}" (week ${v.week}): 4 to 6 full-screen beats that let students SEE one concrete case happen (people, places and things in action), not only read numbers.
+What the video teaches: ${f?.item.description ?? v.title}
+${focus ? `The lecturer asks: ${focus}\n` : ''}${caseBlock}
+Write every value as a plain number (50000000, not "Rp50,000,000") and put the unit in "unit". Never invent statistics, sources or company facts.
+Narration is spoken English, 35-60 words per beat, natural speech, no codes; all on-screen text English. Students get Indonesian subtitles.
+${scene ? SCENE_GUIDE : `Story arc: the result first (evidence), the tempting mistake (trap), the comparison or data (race or world3d), how the number is calculated (formula), transfer to the student's own decision (table).\n${LOOK_HINT[look]}\n${CASE_GUIDE}`}
+Every beat needs a "title" (max 9 words) that says what happens in it.
+Return JSON: {"caseTitle": "the case's name, max 5 words", "beats": [{"layout": "evidence", "title": "...", "narration": "...", "bullets": [], "chart": {...}${scene ? ', "scene": {...}' : ''}}]}
 
-VIDEO SO FAR: ${v.slides.map((s) => `${s.n}. ${s.title}`).join(' | ')}
+VIDEO SO FAR: ${v.slides.filter((s) => s.block !== 'case').map((s) => `${s.n}. ${s.title}`).join(' | ')}
 
-SOURCES — this week's reading:
-${reading.slice(0, 10000) || weekSection(doc, v.week, 10000)}`,
-    maxTokens: 6000, temperature: 0.4,
+SOURCES (this week's reading):
+${reading.slice(0, real ? 5000 : 10000) || weekSection(doc, v.week, real ? 5000 : 10000)}`,
+    maxTokens: scene ? 9000 : 6000, temperature: 0.4,
   }, (x) => (!Array.isArray(x?.beats) || x.beats.length < 3 ? 'need 4-6 beats' : null));
-  return j.beats.slice(0, 6).map((b, i) => {
-    const s: Slide = { n: 0, kind: 'case', title: String(b.title ?? '').slice(0, 90), bullets: (b.bullets ?? []).slice(0, 1).map(String), narration: String(b.narration ?? ''), teachingJob: 'Case simulation beat', block: 'case', caseLook: look, layout: CASE_LAYOUTS.includes(b.layout) ? b.layout : 'evidence', avatar: { side: 'none', frame: 'waist', pose: 'explain_one', recommended: true } };
-    applyDesign(s, b);
-    if (i === 0) s.caseTitle = String(j.caseTitle ?? 'Case').slice(0, 40) + (j.fictional ? ' · fictional teaching case' : '');
-    else s.caseTitle = String(j.caseTitle ?? 'Case').slice(0, 40);
-    // a race needs at least three runners; with fewer it is an evidence card
-    const nv = s.chart?.series.length ?? 0;
-    if (s.layout === 'world3d' && nv < 4) s.layout = nv >= 3 ? 'race' : 'evidence';
-    if (s.layout === 'race' && nv < 3) s.layout = 'evidence';
-    // formula beats: the shown result must be the arithmetic of the parts
-    if (s.formula && s.formula.parts.length >= 2) {
-      const vs = s.formula.parts.map((p) => p.value); const op = s.formula.op;
-      const r = vs.slice(1).reduce((a, x) => (op === '+' ? a + x : op === '-' ? a - x : op === 'x' ? a * x : x ? a / x : a), vs[0]);
-      s.formula.result.value = Math.round(r * 100) / 100;
+  const caseTitle = unlabel(String(j.caseTitle ?? real?.name ?? 'Case')).slice(0, 40) || 'Case';
+  const source: CaseSource = real
+    ? { kind: 'real', caseId: real.id, sourceId: real.sourceId, source: real.source, where: real.where, quotes: real.facts.map((x) => x.quote) }
+    : { kind: 'scenario' };
+  const allowed: string[] = scene ? SCENE_LAYOUTS : CASE_LAYOUTS;
+  // the numbers a real case may show: those in its checked quotes (also as thousands, millions or billions)
+  const factNums = new Set(real ? real.facts.flatMap((x) => numbersIn(x.quote)) : []);
+  const factHas = (v: number) => [1, 1e3, 1e6, 1e9].some((k) => factNums.has(String(Math.round((Math.abs(v) / k) * 1e4) / 1e4)));
+  return j.beats.slice(0, 6).map((b) => {
+    const layout = allowed.includes(b.layout) ? b.layout : b.layout === 'race' || b.layout === 'world3d' ? b.layout : scene ? 'scene' : 'evidence';
+    const s: Slide = { n: 0, kind: 'case', title: unlabel(String(b.title ?? '')).slice(0, 90), bullets: (b.bullets ?? []).slice(0, 1).map((x: unknown) => unlabel(String(x))), narration: unlabel(String(b.narration ?? '')), teachingJob: 'Worked example', block: 'case', caseLook: look, layout: layout as SlideLayout, caseTitle, caseSource: source, avatar: { side: 'none', frame: 'waist', pose: 'explain_one', recommended: true } };
+    finishBeat(s, b);
+    if (!s.title.trim()) s.title = ({ evidence: caseTitle, scene: 'What happens', trap: 'The tempting mistake', ledger: 'The numbers and where they come from', formula: 'The calculation', table: 'Your turn', race: 'Compare', world3d: 'The data' } as Record<string, string>)[s.layout ?? ''] ?? caseTitle;
+    if (scene) {
+      const sc = cleanScene(b.scene); if (sc) s.scene = sc;
+      // a chart of 1s is categories dressed up as numbers; with a real case every number must be in a checked fact
+      if (s.chart && (s.chart.series.every((d) => Math.abs(d.value) <= 1) || (real && !(s.chart.series = s.chart.series.filter((d) => factHas(d.value))).length))) s.chart = undefined;
+      if (Array.isArray(b.ledger?.rows)) s.ledger = { rows: b.ledger.rows.slice(0, 5).map((r: any) => ({ value: String(r?.value ?? '').slice(0, 24), label: String(r?.label ?? '').slice(0, 60), ...(r?.note ? { note: String(r.note).slice(0, 80) } : {}), where: String(r?.where ?? (real ? real.where : "this week's reading")).slice(0, 40) })).filter((r: { value: string; label: string }) => r.value && r.label) };
+      // a ledger row whose number is not in the checked facts goes; too few left: one fact per line, from the facts themselves
+      if (real && s.ledger) {
+        s.ledger.rows = s.ledger.rows.filter((r) => { const n = numbersIn(r.value); return n.length > 0 && n.every((x) => factNums.has(x)); });
+        if (s.ledger.rows.length < 2) s.ledger = { rows: real.facts.slice(0, 4).map((x) => ({ value: numbersIn(x.quote)[0] ?? '✓', label: x.text.slice(0, 60), where: x.where })) };
+      }
+      if (s.layout === 'scene' && !s.scene) s.layout = s.trap ? 'trap' : 'evidence';
+      if (s.layout === 'ledger' && !s.ledger?.rows.length) s.layout = 'evidence';
     }
     return s;
   });
@@ -430,7 +510,7 @@ export async function planFromSetup(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   if (setup && setup.caseLook !== 'none') {
     ctl.step(2);
     const after = Math.max(2, Math.min(v.slides.length - 1, v.plan?.caseAfter ?? Math.ceil(v.slides.length * 0.6)));
-    const beats = await makeCaseSim(doc, v, setup.caseFocus || v.plan?.caseFocus || '', setup.caseLook);
+    const beats = await makeCaseSim(doc, v, setup.caseFocus || v.plan?.caseFocus || '', setup.caseLook, setup.caseId);
     v.slides.splice(after, 0, ...beats);
     v.slides.forEach((s, i) => { s.n = i + 1; });
   }
@@ -722,9 +802,10 @@ export async function assemble(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   fl.push(`[${prev}]trim=0:${total.toFixed(3)},setpts=PTS-STARTPTS${style.subtitles.burnIn ? `,ass=subs.ass${fontsDir}` : ''},format=yuv420p,setsar=1[lv]`);
   fl.push(`[1:a]aresample=48000,pan=stereo|c0=c0|c1=c0,atrim=0:${total.toFixed(3)},asetpts=PTS-STARTPTS[la]`);
   let outro = 0;
-  if (style.outro && existsSync(OUTRO_SRC())) {
-    outro = await probeDuration(OUTRO_SRC());
-    inputs.push('-i', OUTRO_SRC(), '-f', 'lavfi', '-t', outro.toFixed(3), '-i', 'anullsrc=r=48000:cl=stereo');
+  const outroSrc = style.outro ? outroFile() : null; // the original here, or the copy from the storage bucket on a hosted copy
+  if (outroSrc) {
+    outro = await probeDuration(outroSrc);
+    inputs.push('-i', outroSrc, '-f', 'lavfi', '-t', outro.toFixed(3), '-i', 'anullsrc=r=48000:cl=stereo');
     fl.push(`[${idx}:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0xF8F9FA,fps=${FPS},format=yuv420p,setsar=1[ov]`);
     fl.push(`[${idx + 1}:a]asetpts=PTS-STARTPTS[oa]`);
     fl.push('[lv][la][ov][oa]concat=n=2:v=1:a=1[v][a]');

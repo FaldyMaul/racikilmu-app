@@ -29,7 +29,7 @@ export function costRows(o: {
   const rows: CostRow[] = [];
   if (!o.planned) {
     rows.push({ icon: <Sparkles />, what: 'Plan the scenes and what the lecturer says', detail: `AI text, about ${o.textCalls} call${o.textCalls > 1 ? 's' : ''}`, paid: true, usd: p?.textPerCall != null ? p.textPerCall * o.textCalls : null, when: 'now' });
-    if (o.caseLook !== 'none') rows.push({ icon: <Clapperboard />, what: 'Plan the worked example', detail: 'AI text, 1 call', paid: true, usd: p?.textPerCall ?? null, when: 'now' });
+    if (o.caseLook !== 'none') rows.push({ icon: <Clapperboard />, what: 'Find a real case in your references and plan the worked example', detail: 'AI text, 2 calls', paid: true, usd: p?.textPerCall != null ? p.textPerCall * 2 : null, when: 'now' });
     rows.push({ icon: <LayoutTemplate />, what: o.mode === 'html' ? 'Lay out the slides and preview them' : 'Lay out the worked example and the preview', detail: 'On this computer', paid: false, usd: 0, when: 'now' });
   }
   if (o.mode === 'image' && o.pictures) rows.push({ icon: <ImageIcon />, what: `Draw ${o.pictures} AI picture${o.pictures > 1 ? 's' : ''}`, detail: `${o.pictures} picture call${o.pictures > 1 ? 's' : ''}`, paid: true, usd: p?.imageEach != null ? p.imageEach * o.pictures : null, when: 'after' });

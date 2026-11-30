@@ -45,9 +45,10 @@ const sig = (abs: string) => { const s = statSync(abs); return `${s.size}:${Math
  * Mirrored: everything under courses/ except temporary build folders and half-written files; job_times.json;
  * and the studio library that the lecturer builds up: presenter clips prepared for videos (library/presenters,
  * put there once from the lecturer's own computer; real people's likeness, so never in the code repository),
- * the voice list (voices.json, with cloned voices) and voice previews (library/voices).
+ * the voice list (voices.json, with cloned voices), voice previews (library/voices), and the built-in logos and
+ * closing logo clip (library/assets: other organisations' marks, also put there from the lecturer's own computer).
  */
-const LIB_KEEP = /^library[\\/](presenters[\\/][^\\/]+\.(mp4|webm|png)|voices\.json|voices[\\/][^\\/]+\.mp3)$/;
+const LIB_KEEP = /^library[\\/](presenters[\\/][^\\/]+\.(mp4|webm|png)|voices\.json|voices[\\/][^\\/]+\.mp3|assets[\\/][a-z0-9_]+\.(png|mp4))$/;
 const mirrored = (rel: string) => {
   const p = rel.split(/[\\/]/);
   if (rel === 'job_times.json') return true;

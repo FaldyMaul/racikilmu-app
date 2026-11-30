@@ -129,5 +129,5 @@ export function videoUnits(v: { slides: Slide[] }, style: VideoStyle) {
 export function plannedUnits(minutes: number, style: VideoStyle, withCase: boolean) {
   const slides = 8 + (withCase ? 5 : 0);
   const chars = Math.round(minutes * WPM * 6.1 + (withCase ? 5 * 38 * 6.1 : 0));
-  return { slides, voiceClips: slides, voiceChars: chars, pictures: style.mode === 'image' ? 8 : 0, textCalls: 3 + (withCase ? 1 : 0) };
+  return { slides, voiceClips: slides, voiceChars: chars, pictures: style.mode === 'image' ? 8 : 0, textCalls: 3 + (withCase ? 2 : 0) };
 }

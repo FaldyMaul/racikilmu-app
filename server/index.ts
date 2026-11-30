@@ -21,6 +21,7 @@ import { LIB_DIR, PRESENTERS, PREVIEW_TEXT, addCustomVoice, assetSize, customVoi
 import { cloneVoice } from './fal.ts';
 import { extractFrameworks, importPacks } from './frameworks.ts';
 import { makeCaseSim } from './video.ts';
+import { findRealCases } from './cases.ts';
 import { DESIGN_SYSTEMS_IDS, PALETTE_IDS } from './theme_ids.ts';
 import { buildExports } from './export.ts';
 import { addCompetency, addPart, normaliseWeights, removeCompetency, removePart, setCompetencies, suggestParts, useParts } from './blueprint.ts';
@@ -557,7 +558,7 @@ on('PATCH', '/api/courses/:id/content/:week/item/:key', async (p, req) => {
 
 /* step 6 */
 /* step 6: videos */
-const CASE_LOOK_IDS = ['motion', 'world3d', 'blocks', 'whiteboard'];
+const CASE_LOOK_IDS = ['scene', 'motion', 'world3d', 'blocks', 'whiteboard'];
 const video = (doc: CourseDoc, vid: string) => { const v = doc.videos.find((x) => x.id === vid); if (!v) throw bad('Unknown video.'); return v; };
 const slideOf = (v: VideoDoc, n: string | number) => { const s = v.slides.find((x) => x.n === Number(n)); if (!s) throw bad('Unknown slide.'); return s; };
 /** Keep the editor preview pages current after any change (designed look only; cheap). */
@@ -654,7 +655,7 @@ on('POST', '/api/courses/:id/videos/:vid/start', async (p, req) => {
   const doc = course(p.id); requireApprovedOutline(doc); const v = video(doc, p.vid); const b = await body(req);
   busy(doc, `video-${v.id}`);
   const caseLook = b.caseLook === 'none' ? 'none' : CASE_LOOK_IDS.includes(b.caseLook) ? b.caseLook : 'none';
-  v.setup = { caseLook, caseFocus: typeof b.caseFocus === 'string' ? b.caseFocus.slice(0, 300) : undefined, autoMake: b.autoMake === true, at: now() };
+  v.setup = { caseLook, caseFocus: typeof b.caseFocus === 'string' ? b.caseFocus.slice(0, 300) : undefined, caseId: typeof b.caseId === 'string' ? b.caseId.slice(0, 20) : undefined, autoMake: b.autoMake === true, at: now() };
   if (doc.videoStyle) doc.videoStyle.setupDone = true; else doc.videoStyle = { ...styleOf(doc), setupDone: true };
   resetFrom(v, 'storyboard'); v.steps.storyboard = 'RUNNING'; v.error = undefined;
   const steps = ['Write the scenes and what the lecturer says', 'Recommend looks and the files behind each scene', caseLook === 'none' ? 'No worked example' : 'Add the worked example', 'Lay out the slides'];
@@ -666,7 +667,7 @@ on('POST', '/api/courses/:id/videos/:vid/start', async (p, req) => {
 /** Choose whether the video is made right after the plan is approved (it can be switched until then). */
 on('PATCH', '/api/courses/:id/videos/:vid/setup', async (p, req) => {
   const doc = course(p.id); const v = video(doc, p.vid); const b = await body(req);
-  v.setup = { caseLook: v.setup?.caseLook ?? 'none', caseFocus: v.setup?.caseFocus, autoMake: b.autoMake === true, at: v.setup?.at ?? now() };
+  v.setup = { caseLook: v.setup?.caseLook ?? 'none', caseFocus: v.setup?.caseFocus, caseId: v.setup?.caseId, autoMake: b.autoMake === true, at: v.setup?.at ?? now() };
   save(doc); return doc;
 });
 /**
@@ -699,13 +700,27 @@ on('POST', '/api/courses/:id/videos/:vid/casesim', async (p, req) => {
   if (!v.slides.length) throw bad('Plan the video first.');
   busy(doc, `video-${v.id}`);
   const after = Math.max(1, Math.min(v.slides.length, Number(b.after) || Math.ceil(v.slides.length * 0.6)));
-  runJob(doc, { kind: `video-${v.id}`, label: `Video ${v.id.slice(1)}: adding a worked example`, steps: ['Plan the worked example from this week’s reading', 'Check the numbers and add it'] }, async (ctl) => {
-    const beats = await makeCaseSim(doc, v, String(b.focus ?? ''), CASE_LOOK_IDS.includes(b.look) ? b.look : 'motion');
+  runJob(doc, { kind: `video-${v.id}`, label: `Video ${v.id.slice(1)}: adding a worked example`, steps: ['Find a real case in your references and plan the worked example', 'Check the numbers and add it'] }, async (ctl) => {
+    const beats = await makeCaseSim(doc, v, String(b.focus ?? ''), CASE_LOOK_IDS.includes(b.look) ? b.look : 'scene', typeof b.caseId === 'string' ? b.caseId : undefined);
     ctl.step(1);
     const order = [...v.slides]; order.splice(after, 0, ...beats);
     renumber(doc, v, order);
     if (v.videoUrl) invalidateRender(v);
     v.checks = storyboardChecks(doc, v); refreshHtml(doc, v);
+  });
+  return doc;
+});
+/**
+ * Look for real cases in the lecturer's own references for this video's worked example (one AI text call).
+ * Every fact is checked word for word against the file; the result is listed for the lecturer to choose from.
+ */
+on('POST', '/api/courses/:id/videos/:vid/find-cases', async (p, req) => {
+  const doc = course(p.id); const v = video(doc, p.vid); const b = await body(req);
+  if (!doc.sources.some(citeable)) throw bad('Add your references first: the real cases are looked for in your own files.');
+  busy(doc, `video-${v.id}`);
+  const focus = typeof b.focus === 'string' ? b.focus.slice(0, 300) : '';
+  runJob(doc, { kind: `video-${v.id}`, label: `Video ${v.id.slice(1)}: looking for real cases in your references`, steps: ['Read your references and check every quote'] }, async () => {
+    v.cases = await findRealCases(doc, v, focus);
   });
   return doc;
 });

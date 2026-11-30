@@ -264,6 +264,17 @@ const BUILT_IN: { id: string; file: string; label: string }[] = [
   { id: 'markplus', file: 'Logo Markplus Inc.png', label: 'MarkPlus Inc.' },
 ];
 export const OUTRO_SRC = () => join(ASSET_SRC, 'logo', 'closing_logo_v4.mp4');
+const OUTRO_COPY = () => join(LIB_DIR, 'assets', 'outro.mp4');
+/**
+ * The closing logo clip: the original on this computer, or (hosted copy) the copy that came back from the private
+ * storage bucket. null when neither is here, so the video simply ends without it.
+ */
+export function outroFile(): string | null {
+  if (existsSync(OUTRO_SRC())) return OUTRO_SRC();
+  return existsSync(OUTRO_COPY()) ? OUTRO_COPY() : null;
+}
+/** Write under a temporary name and rename when complete (a restart never leaves a half-written file that looks finished). */
+const partName = (out: string) => out.replace(/(\.\w+)$/, '.part$1');
 
 async function size(file: string) {
   const r = await run(ffmpeg, ['-hide_banner', '-i', file]).catch((e) => e);
@@ -272,24 +283,38 @@ async function size(file: string) {
 }
 
 let builtInCache: AssetDoc[] | null = null;
-/** Built-in logos, copied once as web-sized PNGs (max 1600 px wide). */
+/**
+ * Built-in logos as web-sized PNGs (max 1600 px wide) in library/assets, plus the closing logo clip.
+ * Made once from the originals on this computer; a hosted copy has no originals and gets the same files back
+ * from its private storage bucket (put there with scripts/push-presenters.mjs). While some are still on their
+ * way back after a restart, the list is not cached, so they appear as soon as they arrive.
+ */
 export async function builtInAssets(): Promise<AssetDoc[]> {
   if (builtInCache) return builtInCache;
   const dir = join(LIB_DIR, 'assets'); mkdirSync(dir, { recursive: true });
   const out: AssetDoc[] = [];
+  let waiting = false; let made = false;
+  const arrivingFile = (f: string) => comingBack(relative(DATA_DIR, f));
   for (const a of BUILT_IN) {
     const src = join(ASSET_SRC, 'logo', a.file);
-    if (!existsSync(src)) continue;
     const dst = join(dir, `${a.id}.png`);
-    if (!existsSync(dst)) await run(ffmpeg, ['-y', '-v', 'error', '-i', src, '-vf', "scale='min(1600,iw)':-2:flags=lanczos", dst]);
+    if (!existsSync(dst)) {
+      if (existsSync(src)) {
+        await run(ffmpeg, ['-y', '-v', 'error', '-i', src, '-vf', "scale='min(1600,iw)':-2:flags=lanczos", partName(dst)]);
+        renameSync(partName(dst), dst); made = true;
+      } else { if (arrivingFile(dst)) waiting = true; continue; }
+    }
     const s = await size(dst);
     out.push({ id: a.id, label: a.label, url: libUrl(`assets/${a.id}.png`), w: s.w, h: s.h, builtIn: true });
   }
-  if (existsSync(OUTRO_SRC())) copyIfMissing(OUTRO_SRC(), join(dir, 'outro.mp4'));
-  builtInCache = out;
+  if (!existsSync(OUTRO_COPY())) {
+    if (existsSync(OUTRO_SRC())) { copyFileSync(OUTRO_SRC(), partName(OUTRO_COPY())); renameSync(partName(OUTRO_COPY()), OUTRO_COPY()); made = true; }
+    else if (arrivingFile(OUTRO_COPY())) waiting = true;
+  }
+  if (made) syncLibrary(); // a copy with a storage bucket keeps them for its next start
+  if (!waiting) builtInCache = out;
   return out;
 }
-function copyIfMissing(a: string, b: string) { if (!existsSync(b)) copyFileSync(a, b); }
 export const assetSize = size;
 
 /** Everything the studio needs to show choices. */
@@ -305,7 +330,7 @@ export async function libraryInfo() {
     })),
     voices: listVoices(),
     assets,
-    outroUrl: existsSync(join(LIB_DIR, 'assets', 'outro.mp4')) ? libUrl('assets/outro.mp4') : undefined,
+    outroUrl: existsSync(OUTRO_COPY()) ? libUrl('assets/outro.mp4') : undefined,
     frames: FRAMES,
     at: now(),
   };

@@ -15,6 +15,7 @@ import { ThemePicker } from './Design';
 import { VoiceList } from './Inspector';
 import { CostTable, costRows, usePrices } from './cost';
 import { LookArt } from './LookArt';
+import { CasePicker } from './CasePicker';
 
 export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: Library | null }) {
   const act = useApp((s) => s.act);
@@ -23,7 +24,8 @@ export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: 
   const [st, setSt] = useState<VideoStyle>(effective);
   const [scope, setScope] = useState<'course' | 'video'>(v.style ? 'video' : 'course');
   const partB = v.id.endsWith('B');
-  const [caseLook, setCaseLook] = useState<CaseLook | 'none'>(v.setup?.caseLook ?? (partB ? 'motion' : 'none'));
+  const [caseLook, setCaseLook] = useState<CaseLook | 'none'>(v.setup?.caseLook ?? (partB ? 'scene' : 'none'));
+  const [caseId, setCaseId] = useState<string | undefined>(v.setup?.caseId);
   const [focus, setFocus] = useState(v.setup?.caseFocus ?? '');
   const [autoMake, setAutoMake] = useState(v.setup?.autoMake ?? false);
   useEffect(() => { setSt(v.style ?? doc.videoStyle ?? recommendedStyle()); }, [v.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -48,7 +50,7 @@ export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: 
   // on a hosted copy the presenters' clips are not on the server: such a presenter cannot be chosen
   const mins = (doc.profile.minMinutes + doc.profile.maxMinutes) / 2;
   const u = plannedUnits(mins, st, caseLook !== 'none');
-  const rows = costRows({ prices, planned: false, textCalls: u.textCalls - (caseLook !== 'none' ? 1 : 0), caseLook, voiceClips: u.voiceClips, voiceChars: u.voiceChars, voiceLabel: st.voice.label, pictures: u.pictures, subtitles: doc.profile.subtitleLanguage === 'id-ID', mode: st.mode, presenter: st.presenter });
+  const rows = costRows({ prices, planned: false, textCalls: u.textCalls - (caseLook !== 'none' ? 2 : 0), caseLook, voiceClips: u.voiceClips, voiceChars: u.voiceChars, voiceLabel: st.voice.label, pictures: u.pictures, subtitles: doc.profile.subtitleLanguage === 'id-ID', mode: st.mode, presenter: st.presenter });
 
   const go = async () => {
     const style = { ...st, setupDone: true };
@@ -57,7 +59,7 @@ export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: 
       await act(doc.id, 'PATCH', '/video-style', { style });
       if (v.style) await act(doc.id, 'PATCH', '/video-style', { videoId: v.id, resetToCourse: true, style: {} });
     }
-    await act(doc.id, 'POST', `/videos/${v.id}/start`, { caseLook, caseFocus: focus, autoMake });
+    await act(doc.id, 'POST', `/videos/${v.id}/start`, { caseLook, caseFocus: focus, caseId, autoMake });
   };
 
   return (
@@ -109,7 +111,7 @@ export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: 
 
           <section className="vs-sec card">
             <h3><span className="vs-n">3</span><Clapperboard aria-hidden="true" />Worked example</h3>
-            <p className="secondary vs-p">A full-screen case, step by step with real numbers: the result, the common mistake, a comparison, the calculation and how students apply it. About 1.5 minutes, no presenter.</p>
+            <p className="secondary vs-p">A full-screen case that students watch happen: the real source first, then the people, money and things of the case in motion, the common mistake, the numbers with their pages, and how students apply it. About 1.5 minutes, no presenter.</p>
             <div className="vs-looks" role="radiogroup" aria-label="Worked example">
               <button role="radio" aria-checked={caseLook === 'none'} className="vs-look" data-on={caseLook === 'none' || undefined} onClick={() => setCaseLook('none')}>
                 <span className="vs-art none" aria-hidden="true">—</span><b>No worked example</b><span>Only the lecture slides.</span>
@@ -117,7 +119,7 @@ export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: 
               {CASE_LOOKS.map((l) => (
                 <button key={l.id} role="radio" aria-checked={caseLook === l.id} className="vs-look" data-on={caseLook === l.id || undefined} onClick={() => setCaseLook(l.id)}>
                   <LookArt look={l.id} />
-                  <b>{l.label}{partB && l.id === 'motion' && <span className="pick-rec static">Recommended</span>}</b><span>{l.what}</span><em>{l.best}</em>
+                  <b>{l.label}{l.id === 'scene' && <span className="pick-rec static">Recommended</span>}</b><span>{l.what}</span><em>{l.best}</em>
                 </button>
               ))}
             </div>
@@ -125,7 +127,8 @@ export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: 
               <label className="fld"><span>What should the example show? (optional)</span>
                 <textarea className="textarea" rows={2} value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="e.g. how credit sales make a profitable month run out of cash" /></label>
             )}
-            {caseLook !== 'none' && <p className="vs-note">The case and every number come from this week’s reading. All four looks are drawn on this computer from the same numbers.</p>}
+            {caseLook !== 'none' && <CasePicker doc={doc} v={v} value={caseId} onChange={setCaseId} focus={focus} />}
+            {caseLook !== 'none' && <p className="vs-note">Every number is checked against your files. All looks are drawn on this computer; no AI pictures.</p>}
           </section>
 
           <section className="vs-sec card">

@@ -61,6 +61,8 @@ export const LAYOUT_GROUPS: { id: 'text' | 'data' | 'literature' | 'case'; group
   ] },
   { id: 'case', group: 'Worked example', items: [
     { id: 'evidence', label: 'Key result', use: 'the result of the case with 2-4 numbers' },
+    { id: 'scene', label: 'Living scene', use: 'the case as a small 3D world where things move: people, money, goods, data' },
+    { id: 'ledger', label: 'Numbers and sources', use: 'one number per line, each with the page it comes from' },
     { id: 'trap', label: 'Common mistake', use: 'a tempting wrong idea and what the numbers show' },
     { id: 'race', label: 'Comparison', use: 'options compared on one measure; the best one stands out' },
     { id: 'world3d', label: '3D chart', use: 'values over time shown as 3D blocks' },
@@ -68,13 +70,14 @@ export const LAYOUT_GROUPS: { id: 'text' | 'data' | 'literature' | 'case'; group
     { id: 'table', label: 'Apply it', use: 'a table where students apply the case to their own decision' },
   ] },
 ];
-export const CASE_LAYOUTS: SlideLayout[] = ['evidence', 'trap', 'race', 'world3d', 'formula', 'table'];
+export const CASE_LAYOUTS: SlideLayout[] = ['evidence', 'scene', 'trap', 'ledger', 'race', 'world3d', 'formula', 'table'];
 
 /**
  * How a worked example is drawn (Module 10/11 motion guide, section 1: pick a style by what students must see).
  * All looks are drawn on this computer from the same numbers; none uses AI pictures.
  */
 export const CASE_LOOKS: { id: CaseLook; label: string; what: string; best: string }[] = [
+  { id: 'scene', label: 'Living 3D scene', what: 'The case as a small 3D world: shops, people, money and machines move while the lecturer explains, with the real source shown first.', best: 'Most cases. Shows what really happens, not only the numbers.' },
   { id: 'motion', label: 'Motion graphics', what: 'Flat 2D animation: cards spring in, numbers count up, arrows draw themselves.', best: 'Most topics. Calm and clear.' },
   { id: 'world3d', label: '3D world', what: 'An isometric 3D scene: values rise as 3D columns while the camera glides around them.', best: 'Growth, size and comparisons people should feel.' },
   { id: 'blocks', label: 'Block world', what: 'A playful world built from blocks: every value is a tower of blocks that stacks up, block by block.', best: 'Counting units: cups sold, customers, rupiah in steps. Popular with younger students.' },

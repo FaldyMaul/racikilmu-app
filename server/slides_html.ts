@@ -7,7 +7,7 @@
  * captured one by one through the Chrome DevTools Protocol and turned into video with ffmpeg.
  */
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,11 +43,17 @@ export function iconSvg(name: string, size = 48, color = 'currentColor') {
 
 export { revealTimes, slidePage, type PageInput } from './slide_page.ts';
 
-/** three.js (MIT, vendored from the Module 10 assets) next to the pages, for 3D case-simulation beats. */
+/**
+ * three.js (MIT, vendored from the Module 10 assets) and the worked-example scene kit next to the pages, for 3D beats.
+ * A copy that differs from the app's file (the kit was improved) is replaced.
+ */
 export function ensureVendor(dir: string) {
   mkdirSync(dir, { recursive: true });
-  const src = join(APP_DIR, 'server', 'vendor', 'three.min.js');
-  if (!existsSync(join(dir, 'three.min.js')) && existsSync(src)) copyFileSync(src, join(dir, 'three.min.js'));
+  for (const name of ['three.min.js', 'casekit.js']) {
+    const src = join(APP_DIR, 'server', 'vendor', name); const dst = join(dir, name);
+    if (!existsSync(src)) continue;
+    if (!existsSync(dst) || statSync(dst).size !== statSync(src).size || readFileSync(dst, 'utf8') !== readFileSync(src, 'utf8')) copyFileSync(src, dst);
+  }
 }
 
 /** Copy the two variable fonts next to the pages once. */

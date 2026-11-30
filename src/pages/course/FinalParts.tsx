@@ -53,7 +53,7 @@ function Part({ doc, kind, onPatch }: { doc: CourseDoc; kind: FinalKind; onPatch
           </div>
           <label className="field" style={{ gap: 4 }}><span className="field-label" style={{ fontSize: 12.5 }}>Notes for the AI (optional)</span>
             <textarea className="textarea" rows={2} value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} onBlur={() => notes !== (b.notes ?? '') && onPatch(kind, { notes })}
-              placeholder={kind === 'capstone_project' ? 'e.g. Teams of 3; they use their own business idea from week 1; 10-page limit.' : kind === 'spoken_interview' ? 'e.g. 10 minutes per student; questions about their capstone numbers.' : kind === 'case_study' ? 'e.g. Use a fictional Indonesian coffee-shop case with real-looking numbers.' : 'e.g. Optional for strong students; a 500-word reflection.'} /></label>
+              placeholder={kind === 'capstone_project' ? 'e.g. Teams of 3; they use their own business idea from week 1; 10-page limit.' : kind === 'spoken_interview' ? 'e.g. 10 minutes per student; questions about their capstone numbers.' : kind === 'case_study' ? 'e.g. Use a real Indonesian company case from my references, with its numbers and pages.' : 'e.g. Optional for strong students; a 500-word reflection.'} /></label>
         </>
       )}
     </section>

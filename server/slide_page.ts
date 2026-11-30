@@ -12,6 +12,7 @@ import { contentBox, cueTimes, defaultLayout, itemsOf } from '../shared/video.ts
 import { DEFAULT_THEME, palette, SYSTEMS } from '../shared/themes.ts';
 import { iconSvg } from './slides_html.ts';
 import { RUNTIME, WORLD_HELPERS, blocksScript, diagramHtml, lookCss, svgBars, svgLine, whiteboardDefs } from './slide_looks.ts';
+import { SCENE_LAYOUTS, caseSteps, scenePage } from './case_scene.ts';
 
 const esc = (s: unknown) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
@@ -49,6 +50,8 @@ const DEFAULT_EYEBROW: Record<string, string> = {
 
 export function slidePage(p: PageInput): string {
   const { doc, v, s, dur, side, subs, fontsRel, vendorRel } = p;
+  // worked examples in the "Living 3D scene" look have their own page (server/case_scene.ts)
+  if (s.block === 'case' && s.caseLook === 'scene' && SCENE_LAYOUTS.includes(s.layout ?? '')) return scenePage({ ...p, steps: caseSteps(v.slides, s) });
   const theme = p.theme ?? DEFAULT_THEME;
   const pal = palette(theme.palette);
   const sys = theme.system; const dark = !!SYSTEMS.find((x) => x.id === sys)?.dark;
@@ -60,7 +63,8 @@ export function slidePage(p: PageInput): string {
   const series = s.chart?.series ?? [];
   /** Reveal times: when the narration mentions each part (labels given), else evenly spread. */
   const n = (k: number, labels?: string[]) => (labels && labels.length === k ? cueTimes(labels, s.narration, dur) : revealTimes(k, dur));
-  const look = s.block === 'case' ? s.caseLook ?? 'motion' : undefined;
+  // comparisons and 3D charts inside a "Living 3D scene" example use the 3D-world look of this page
+  const look = s.block === 'case' ? (s.caseLook === 'scene' ? 'world3d' : s.caseLook ?? 'motion') : undefined;
   const stageW = box.w / scale; const stageH = box.h / scale;
 
   let body = ''; let extraHead = ''; let world = '';

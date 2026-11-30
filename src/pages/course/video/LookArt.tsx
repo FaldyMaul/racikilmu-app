@@ -1,7 +1,27 @@
-/** Small drawings of the four worked-example looks (inline SVG, so they work offline). */
+/** Small drawings of the worked-example looks (inline SVG, so they work offline). */
 import type { CaseLook } from '../../../../shared/course.ts';
 
 export function LookArt({ look }: { look: CaseLook }) {
+  if (look === 'scene') {
+    // a small isometric world: a stage, a shop, people, money flowing, a pinned label
+    const box = (x: number, y: number, w: number, h: number, top: string, left: string, right: string) => (
+      <g><path d={`M${x} ${y} l${w} ${-w / 2} l${w} ${w / 2} l${-w} ${w / 2} z`} fill={top} /><path d={`M${x} ${y} v${h} l${w} ${w / 2} v${-h} z`} fill={left} /><path d={`M${x + w} ${y + w / 2} v${h} l${w} ${-w / 2} v${-h} z`} fill={right} /></g>
+    );
+    return (
+      <svg className="vs-art" viewBox="0 0 160 90" aria-hidden="true">
+        <rect width="160" height="90" fill="#F8F9FA" />
+        <path d="M8 66 L80 40 L152 66 L80 88 Z" fill="#fff" stroke="#DCE2EE" />
+        {box(26, 46, 14, 12, '#F68D55', '#E9ECF4', '#D5DBE8')}
+        {box(98, 40, 12, 20, '#3D6298', '#122359', '#1C2E6B')}
+        <circle cx="62" cy="58" r="3" fill="#F6D7B8" /><path d="M59 70 q3 -10 6 0 z" fill="#112F8D" />
+        <circle cx="70" cy="60" r="3" fill="#F6D7B8" /><path d="M67 72 q3 -10 6 0 z" fill="#F68D55" />
+        <path d="M48 46 q24 -16 50 -6" fill="none" stroke="#F68D55" strokeWidth="1.6" strokeDasharray="3 3" />
+        <circle cx="66" cy="38" r="2.6" fill="#FBBF24" /><circle cx="82" cy="37" r="2.6" fill="#FBBF24" />
+        <rect x="88" y="16" width="44" height="12" rx="6" fill="#fff" stroke="#122359" /><text x="110" y="25" textAnchor="middle" fontSize="7" fontWeight="700" fill="#122359">Cash in</text>
+        <path d="M110 28 v8" stroke="#122359" strokeDasharray="2 2" />
+      </svg>
+    );
+  }
   if (look === 'world3d') {
     const col = (x: number, h: number, c: string, s: string) => (
       <g key={x}><path d={`M${x} ${70 - h} l12 -6 l12 6 l-12 6 z`} fill={s} /><path d={`M${x} ${70 - h} v${h} l12 6 v-${h} z`} fill={c} /><path d={`M${x + 12} ${76 - h} v${h} l12 -6 v-${h} z`} fill={s} opacity=".75" /></g>

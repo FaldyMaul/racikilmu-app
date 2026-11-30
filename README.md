@@ -44,7 +44,7 @@ The rail shows what each course has spent on AI so far.
 
 ## Hosted test copy
 
-- **Oracle Cloud Always Free VM (makes videos):** `deploy/oracle/` (Docker + Caddy HTTPS, data on the VM disk,
+- **Oracle Cloud Always Free VM: deprecated** (no free capacity was available; kept for reference). `deploy/oracle/` (Docker + Caddy HTTPS, data on the VM disk,
   updates from `main` every 5 minutes). Steps in `deploy/oracle/README.md`; one command on the VM:
   `curl -fsSL https://raw.githubusercontent.com/FaldyMaul/racikilmu-app/main/deploy/oracle/setup.sh | sudo bash`
 - **Render (free):** `render.yaml` + `Dockerfile`. Create it once from
@@ -105,7 +105,10 @@ docs/        product blueprint, data model, prompt map, QA reports
 - `docs/VIDEO_QA_ROUND_4.md`: video builder QA round 4 (set-up first, one canvas, worked-example looks) and its results
 - `docs/QA_REPORT_5_HOSTED.md`: the hosted (Render) end-to-end QA: lost courses, storage, assistant, write all weeks
 - `docs/QA_REPORT_6_HOSTED.md`: after connecting storage: uploads with categories, assistant panel, competencies, final parts, review flags, notes for the AI, video crash recovery, presenters from the bucket
+- `docs/QA_REPORT_7_WORKED_EXAMPLES.md`: worked examples from real cases in the references, the Living 3D scene look, two live QA rounds
 - `docs/AI_AGENT_SPEC.md`: specification for the next assistant agent (tools, change sets, evaluation)
+- `.claude/skills/case-sim/SKILL.md`: how worked examples are built: real cases from the references, the "Living 3D scene" kit (`shared/casekit.ts`, `server/vendor/casekit.js`), preview with `scripts/casekit-preview.ts`
+- `docs/LOCAL_RENDER_SPEC.md`: brief for making videos on the lecturer's own computer (browser or helper program), so a small host only does the light work
 
 Automatic checks are technical evidence only. They do not replace the lecturer's reading,
 academic review, or the quality-review decision.

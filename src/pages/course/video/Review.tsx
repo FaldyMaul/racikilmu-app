@@ -4,7 +4,7 @@
  * what approving will start (and cost), and "Approve the plan".
  */
 import { useState } from 'react';
-import { Check, ChevronDown, ChevronUp, CircleAlert, Clapperboard, Mic, Palette, Sparkles, Wand2, Zap } from 'lucide-react';
+import { BookOpen, Check, ChevronDown, ChevronUp, CircleAlert, Clapperboard, Mic, Palette, Sparkles, Wand2, Zap } from 'lucide-react';
 import type { CourseDoc, VideoDoc, VideoStyle } from '../../../../shared/course.ts';
 import { videoUnits } from '../../../../shared/video.ts';
 import { CASE_LOOKS, MOTIONS, PALETTES, SYSTEMS } from '../../../../shared/themes.ts';
@@ -40,8 +40,14 @@ export function PlanCheckBar({ doc, v, style, lib, onOpen }: { doc: CourseDoc; v
     recs.push({ key: 'look', icon: <Palette />, text: <>Slide style: <b>{themeName(plan.theme)}</b>. {plan.themeWhy}</>, action: <button className="btn btn--sm" onClick={() => patchStyle({ theme: plan.theme }, 'Style applied')}>Use this style</button> });
   }
   if (!hasCase && plan?.caseAfter) {
-    const look = v.setup?.caseLook && v.setup.caseLook !== 'none' ? v.setup.caseLook : 'motion';
+    const look = v.setup?.caseLook && v.setup.caseLook !== 'none' ? v.setup.caseLook : 'scene';
     recs.push({ key: 'case', icon: <Clapperboard />, text: <>A worked example after scene {plan.caseAfter}: {plan.caseWhy}</>, action: <button className="btn btn--sm" disabled={busy} onClick={() => act(doc.id, 'POST', `/videos/${v.id}/casesim`, { after: plan.caseAfter, focus: plan.caseFocus, look })}><Wand2 />Add it ({CASE_LOOKS.find((x) => x.id === look)?.label.toLowerCase()})</button> });
+  }
+  // a worked example that had to be a practice situation: say which real published case would make it stronger
+  const practice = v.slides.find((s) => s.block === 'case' && s.caseSource?.kind === 'scenario');
+  if (practice) {
+    const sug = v.cases?.suggestions ?? [];
+    recs.push({ key: 'real', icon: <BookOpen />, text: <>The worked example (scene {practice.n}) is a practice situation: your files have no real case for it.{sug.length ? <> Ideas from the AI’s general knowledge (check them first); add an article about one of them to your references, then remake it: {sug.map((x, i) => <span key={x.name}>{i ? '; ' : ' '}<b>{x.name}</b> ({x.where})</span>)}.</> : ' Add an article or book chapter with a real case, then remake it.'}</> });
   }
   if (presenter && style.voice.id !== presenter.voiceId) {
     recs.push({ key: 'voice', icon: <Mic />, text: <>{presenter.name} appears on screen, but the voice is “{style.voice.label}”.</>, action: <button className="btn btn--sm" onClick={() => patchStyle({ voice: { kind: 'preset', id: presenter.voiceId, label: `${presenter.name} voice` } }, 'Voice changed')}>Use {presenter.name}’s voice</button> });

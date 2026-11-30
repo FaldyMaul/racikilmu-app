@@ -2,6 +2,7 @@
  * The course document: one JSON file per course on the local server.
  * Shared by the server (Node, type-stripped) and the web app. Types only.
  */
+import type { Scene } from './casekit.ts';
 
 export type BuildState = 'NOT_STARTED' | 'GENERATING' | 'DRAFT' | 'IN_REVIEW' | 'CHANGES_REQUESTED' | 'APPROVED' | 'FAILED';
 export type Bloom = 'Remember' | 'Understand' | 'Apply' | 'Analyze' | 'Evaluate' | 'Create';
@@ -172,14 +173,14 @@ export type SlideLayout =
   // literature
   | 'framework' | 'figure'
   // case simulation beats (full screen, no presenter)
-  | 'evidence' | 'trap' | 'race' | 'world3d' | 'formula' | 'table';
+  | 'evidence' | 'trap' | 'race' | 'world3d' | 'formula' | 'table' | 'scene' | 'ledger';
 
 export type DesignSystem = 'atelier' | 'executive' | 'midnight' | 'editorial';
 export type PaletteId = 'navy_coral' | 'navy_red' | 'indigo_violet' | 'teal_amber' | 'forest_gold' | 'charcoal_orange';
 export type Motion = 'calm' | 'lively' | 'still';
 export interface Theme { system: DesignSystem; palette: PaletteId; motion: Motion }
 /** How a worked example is drawn: 2D motion graphics, a 3D world, a world of blocks, or a whiteboard. */
-export type CaseLook = 'motion' | 'world3d' | 'blocks' | 'whiteboard';
+export type CaseLook = 'scene' | 'motion' | 'world3d' | 'blocks' | 'whiteboard';
 /** Ideas joined by labelled arrows (drawn as SVG). */
 export interface Diagram { nodes: { id: string; label: string; icon?: string; note?: string }[]; edges: { from: string; to: string; label?: string }[] }
 
@@ -269,7 +270,10 @@ export interface Slide {
   refs?: string[];            // ids of the course files this slide is based on
   lookWhy?: string;           // why this look was chosen (plain words, for the lecturer)
   suggest?: { layout: SlideLayout; why: string };  // a better look the assistant recommends (not applied yet)
-  caseTitle?: string;         // first beat of a case simulation
+  caseTitle?: string;         // the case's name (every beat of a worked example)
+  scene?: Scene;              // worked example, "Living 3D scene" look: props and motions (shared/casekit.ts)
+  ledger?: { rows: { value: string; label: string; note?: string; where?: string }[] };  // one number, one source
+  caseSource?: CaseSource;    // where the worked example comes from (machine metadata; shown as a source line)
   avatar?: SlideAvatar;
   imageUrl?: string;
   htmlUrl?: string;
@@ -277,6 +281,16 @@ export interface Slide {
   audioSec?: number;
   voiceId?: string;           // the voice the audio was recorded with
 }
+/** One fact of a real case, with the exact words of the reference it comes from. */
+export interface CaseFact { text: string; quote: string; where: string }
+/** A real case found in an admitted reference: a named organisation, person or event the file itself describes. */
+export interface RealCase { id: string; name: string; sourceId: string; source: string; where: string; summary: string; setting: string; why: string; facts: CaseFact[]; excerpt?: string }
+/** A well-known published case on the topic that is NOT in the lecturer's files (a name to look up; no numbers). */
+export interface CaseSuggestion { name: string; where: string; why: string }
+export interface CaseFinds { at: string; focus?: string; found: RealCase[]; suggestions: CaseSuggestion[]; searched: number }
+/** real = a case from an admitted reference (cited); scenario = an "imagine…" practice situation built for teaching. */
+export interface CaseSource { kind: 'real' | 'scenario'; caseId?: string; sourceId?: string; source?: string; where?: string; quotes?: string[] }
+
 export interface VideoDoc {
   id: string;                 // "V1A"
   week: number;
@@ -292,7 +306,9 @@ export interface VideoDoc {
   style?: VideoStyle;         // only when this video differs from the course style
   built?: { mode: RenderMode; voiceId: string; presenter: PresenterId | 'none'; at: string };
   /** Choices made before planning: worked example and whether to make the video right after the plan is approved. */
-  setup?: { caseLook: CaseLook | 'none'; caseFocus?: string; autoMake: boolean; at: string };
+  setup?: { caseLook: CaseLook | 'none'; caseFocus?: string; caseId?: string; autoMake: boolean; at: string };
+  /** Real cases found in the lecturer's own references for this video's worked example (checked word for word). */
+  cases?: CaseFinds;
   /** The assistant's recommendations for the whole video, shown above the canvas while the plan is checked. */
   plan?: { summary: string; theme?: Theme; themeWhy?: string; caseAfter?: number; caseWhy?: string; caseFocus?: string; at: string };
 }

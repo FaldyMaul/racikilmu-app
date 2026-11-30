@@ -1,5 +1,8 @@
 # RacikIlmu on Oracle Cloud Always Free
 
+> **Deprecated (2026-11-30).** No Always Free Arm capacity was available, so this route is not used. Videos for the hosted
+> copy will be made on the lecturer's own computer (`docs/LOCAL_RENDER_SPEC.md`). The files stay for reference.
+
 Why: Render's free plan (512 MB, 0.1 CPU, sleeps after 15 minutes) cannot make videos. Oracle's Always Free
 Arm VM (2 cores and 12 GB memory in 2026) can, and its disk keeps the courses.
 

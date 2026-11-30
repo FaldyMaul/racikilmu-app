@@ -27,7 +27,7 @@ export function system(doc: CourseDoc, role: string) {
     '- Use only the material under SOURCES. Never invent statistics, citations, page numbers, company facts, laws or URLs. If a point is not in the sources, explain it in general terms without a citation.',
     `- ${lang}`,
     '- Never put internal codes (item numbers, CPMK or competency ids, labels like W1) in text meant for students.',
-    '- Label any made-up example as "contoh fiktif" (a fictional example).',
+    '- Prefer real cases from the SOURCES and say where they come from. A made-up example is introduced as a situation to imagine ("Bayangkan…" / "Imagine…"); never label it "fiktif", "fictional" or "hypothetical".',
     '- When JSON is requested, reply with JSON only, no commentary.',
   ].join('\n');
 }
@@ -413,7 +413,7 @@ const CONTENT_TYPES: ItemType[] = ['reading_material', 'glossary', 'guided_activ
 export const isContentItem = (t: ItemType) => CONTENT_TYPES.includes(t);
 
 const FORMAT: Partial<Record<ItemType, string>> = {
-  reading_material: 'A reading of 1,000 to 1,500 words. Start with a short hook, then 4 to 6 sections with "##" headings, one worked example with numbers (label it "contoh fiktif" if invented), a short summary, three reflection questions, and a "Daftar pustaka" section that lists only the provided sources.',
+  reading_material: 'A reading of 1,000 to 1,500 words. Start with a short hook, then 4 to 6 sections with "##" headings, one worked example with numbers (a real case from the sources, named with its source, or a situation introduced with "Bayangkan…"), a short summary, three reflection questions, and a "Daftar pustaka" section that lists only the provided sources.',
   glossary: '15 to 20 key terms for this week, grouped under 3 or 4 "##" headings. Each term: the term in bold, the English term in italics if different, and a one or two sentence explanation tied to this week. No tables.',
   guided_activity: 'A step-by-step guided activity: purpose, what students need, 4 to 7 numbered steps with the time for each, what they hand in, and a short checklist the lecturer uses to give feedback.',
   interactive_poll: 'One poll question with 4 answer options for students, then a section "## Catatan untuk dosen" (for the lecturer only) explaining what each answer reveals and how to discuss the results.',

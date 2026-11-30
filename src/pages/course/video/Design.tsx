@@ -8,6 +8,7 @@ import { ArrowRight, BookMarked, Box, ChartColumn, ChartLine, Check, ChevronRigh
 import type { CaseLook, ChartData, CourseDoc, Datum, Diagram, FrameworkDoc, Slide, SlideLayout, Theme, VideoDoc, VideoStyle } from '../../../../shared/course.ts';
 import { CASE_LOOKS, DEFAULT_THEME, LAYOUT_GROUPS, MOTIONS, PALETTES, SYSTEMS } from '../../../../shared/themes.ts';
 import { LookArt } from './LookArt';
+import { CasePicker } from './CasePicker';
 import { Modal } from '../../../components/ui';
 import { isBusy, useApp } from '../../../store/app';
 import { parseAmount } from '../../../../shared/numbers.ts';
@@ -316,21 +317,23 @@ export function CaseSimModal({ open, onClose, doc, v, style }: { open: boolean; 
   const act = useApp((s) => s.act);
   const [after, setAfter] = useState(Math.ceil(v.slides.length * 0.6));
   const [focus, setFocus] = useState('');
-  const [look, setLook] = useState<CaseLook>(v.setup?.caseLook && v.setup.caseLook !== 'none' ? v.setup.caseLook : 'motion');
+  const [look, setLook] = useState<CaseLook>(v.setup?.caseLook && v.setup.caseLook !== 'none' ? v.setup.caseLook : 'scene');
+  const [caseId, setCaseId] = useState<string | undefined>(v.setup?.caseId);
   const has = v.slides.some((s) => s.block === 'case');
   return (
     <Modal open={open} onClose={onClose} title="Add a worked example" width={620}
-      footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn--accent" onClick={() => { act(doc.id, 'POST', `/videos/${v.id}/casesim`, { after, focus, look }); onClose(); }}><Clapperboard />Plan the worked example</button></>}>
+      footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn--accent" onClick={() => { act(doc.id, 'POST', `/videos/${v.id}/casesim`, { after, focus, look, caseId }); onClose(); }}><Clapperboard />Plan the worked example</button></>}>
       <div className="stack" style={{ gap: 12 }}>
-        <p className="secondary">A worked example walks through one real or fictional case on the full screen, step by step, in about 1.5 minutes: the result, the mistake people often make, a comparison, the calculation, and how students apply it to their own decision. No presenter; the numbers count up and the parts appear with the voice.{style.mode === 'html' ? '' : ' It always uses text slides, even in a video with AI-drawn pictures.'}</p>
+        <p className="secondary">A worked example shows one real case from your references on the full screen in about 1.5 minutes: the source first, then the case as a living scene, the mistake people often make, the numbers with their pages, and how students apply it to their own decision. No presenter; everything moves with the voice.{style.mode === 'html' ? '' : ' It always uses text slides, even in a video with AI-drawn pictures.'}</p>
         <ul className="case-beats">
-          {[['Key result', <ScanSearch key="i" />], ['Common mistake', <TriangleAlert key="i" />], ['Comparison or 3D chart', <Trophy key="i" />], ['Calculation', <Divide key="i" />], ['Apply it', <Table2 key="i" />]].map(([l, i]) => <li key={l as string}>{i}<span>{l}</span></li>)}
+          {(look === 'scene' ? [['The real source', <ScanSearch key="i" />], ['What happens', <Trophy key="i" />], ['Common mistake', <TriangleAlert key="i" />], ['Numbers and pages', <Divide key="i" />], ['Your turn', <Table2 key="i" />]] : [['Key result', <ScanSearch key="i" />], ['Common mistake', <TriangleAlert key="i" />], ['Comparison or 3D chart', <Trophy key="i" />], ['Calculation', <Divide key="i" />], ['Apply it', <Table2 key="i" />]]).map(([l, i]) => <li key={l as string}>{i}<span>{l}</span></li>)}
         </ul>
         <div className="fld-l">How it looks</div>
         <CaseLookPicker value={look} onPick={setLook} />
         <label className="fld"><span>Put it after scene</span><select className="select" value={after} onChange={(e) => setAfter(Number(e.target.value))}>{v.slides.map((s) => <option key={s.n} value={s.n}>{s.n}. {s.title}</option>)}</select></label>
         <label className="fld"><span>What should the example show? (optional)</span><textarea className="textarea" rows={2} value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="e.g. how credit sales make a profitable month run out of cash" /></label>
-        <p className="muted" style={{ fontSize: 12 }}>The case and every number come from this week’s reading; any number that cannot be found there is marked in the plan check. Planning it takes about 30 seconds; the voice for each part is recorded when you make the video.{has ? ' This video already has a worked example; this adds a second one.' : ''}</p>
+        <CasePicker doc={doc} v={v} value={caseId} onChange={setCaseId} focus={focus} />
+        <p className="muted" style={{ fontSize: 12 }}>Every number is checked against your files; any number that cannot be found there is marked in the plan check. Planning it takes about 30 seconds; the voice for each part is recorded when you make the video.{has ? ' This video already has a worked example; this adds a second one.' : ''}</p>
       </div>
     </Modal>
   );

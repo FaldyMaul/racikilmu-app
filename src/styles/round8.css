@@ -1,0 +1,13 @@
+/* Round 8: which case a worked example tells (real case from the references, or a practice situation) */
+.casepick { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.75rem; }
+.cp-opt { display: grid; grid-template-columns: 1.25rem minmax(0, 1fr); gap: 0.625rem; align-items: start; text-align: left; padding: 0.625rem 0.75rem; border-radius: var(--r-md); border: 1.5px solid var(--c-line); background: var(--c-surface); cursor: pointer; transition: border-color var(--d-fast), box-shadow var(--d-fast); }
+.cp-opt:hover { border-color: var(--c-line-strong); }
+.cp-opt[data-on] { border-color: var(--c-primary); box-shadow: 0 0 0 3px var(--c-primary-soft); }
+.cp-opt > svg { width: 1.125rem; height: 1.125rem; margin-top: 0.125rem; color: var(--c-primary); }
+.cp-opt b { display: block; font-size: 0.875rem; color: var(--c-ink); }
+.cp-opt em { display: block; font-style: normal; font-size: 0.8125rem; color: var(--c-ink-2, #475569); margin-top: 0.125rem; }
+.cp-opt small { display: block; font-size: 0.75rem; color: var(--c-ink-3, #64748B); margin-top: 0.25rem; }
+.cp-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; font-size: 0.75rem; }
+.cp-none { padding: 0.625rem 0.75rem; border-radius: var(--r-md); background: #FFF7ED; border: 1px solid #FDBA74; font-size: 0.8125rem; color: #7C2D12; }
+.cp-none ul { margin: 0.375rem 0 0 1.125rem; display: flex; flex-direction: column; gap: 0.25rem; }
+.case-src { font-size: 0.8125rem; padding: 0.5rem 0.625rem; border-radius: var(--r-sm, 0.5rem); background: var(--c-primary-soft, #E9ECF4); color: var(--c-ink); margin-bottom: 0.5rem; }
