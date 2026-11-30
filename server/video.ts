@@ -19,7 +19,7 @@ import type { CaseLook, Theme } from '../shared/course.ts';
 import { ENV, words } from './util.ts';
 import type { JobCtl } from './store.ts';
 import { FRAMES, LIB_DIR, OUTRO_SRC, PRESENTERS, builtInAssets, ensurePose, keyFilter, voiceSpec } from './library.ts';
-import { Capture, ICONS, captureSlide, ensureFonts, ensureVendor, slidePage } from './slides_html.ts';
+import { Capture, ICONS, captureSlide, ensureFonts, ensureVendor, needsWebgl, slidePage, treeRssMb } from './slides_html.ts';
 import { WPM, defaultLayout, estSec, pictureBox, recommendedStyle, slideDur } from '../shared/video.ts';
 import { parseAmount } from '../shared/numbers.ts';
 export { parseAmount };
@@ -641,13 +641,20 @@ export async function assemble(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   let cap: Capture | null = null;
   try {
     const htmlSlide = (x: Slide) => style.mode === 'html' || x.block === 'case';
-    if (v.slides.some(htmlSlide)) { writeHtml(doc, v); cap = new Capture(); await cap.open(); }
+    if (v.slides.some(htmlSlide)) writeHtml(doc, v);
     for (const { s, frames, dur } of tl) {
       const seg = join(tmp, `seg_${nn(s.n)}.mp4`);
       const side = sideOf(s, style);
       if (htmlSlide(s)) {
         ctl.note(`Drawing slide ${s.n} of ${v.slides.length}`);
-        const list = await captureSlide(cap!, join(dir, 'html', `slide_${nn(s.n)}.html`), join(tmp, `frames_${nn(s.n)}`), dur);
+        const page = join(dir, 'html', `slide_${nn(s.n)}.html`);
+        // in low-memory mode the browser starts per slide, with the 3D engine only for slides that draw 3D
+        if (!cap) { cap = new Capture({ webgl: LOW_MEM ? needsWebgl(page) : true }); await cap.open(); }
+        const list = await captureSlide(cap, page, join(tmp, `frames_${nn(s.n)}`), dur);
+        if (FF_BENCH) console.log(`[capture] slide ${s.n}: browser ${treeRssMb(cap.pid) || '?'} MB after drawing${LOW_MEM ? (needsWebgl(page) ? ' (3D)' : ' (no 3D engine)') : ''}`);
+        // small hosts (512 MB): the browser and the encoder together ran out of memory, so the browser closes
+        // before each slide is encoded and opens again for the next one (a few seconds slower per slide)
+        if (LOW_MEM) { await cap.shut(); cap = null; }
         await ff(['-f', 'concat', '-safe', '0', '-i', list, '-vf', `fps=${FPS},scale=1920:1080,tpad=stop_mode=clone:stop_duration=2,format=yuv420p`, '-frames:v', String(frames), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17', '-an', seg], tmp);
         rmSync(join(tmp, `frames_${nn(s.n)}`), { recursive: true, force: true });
       } else {
@@ -661,7 +668,7 @@ export async function assemble(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
       }
       segList.push(`file '${seg.replace(/\\/g, '/')}'`);
     }
-  } finally { cap?.close(); }
+  } finally { await cap?.shut(); }
   writeFileSync(join(tmp, 'segments.txt'), segList.join('\n'));
   await ff(['-f', 'concat', '-safe', '0', '-i', 'segments.txt', '-c', 'copy', 'base.mp4'], tmp);
 

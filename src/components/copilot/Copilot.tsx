@@ -1,7 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
-import { ArrowUp, ArrowUpRight, AtSign, Check, ChevronDown, Sparkles, X } from 'lucide-react';
+import { ArrowUp, ArrowUpRight, AtSign, Check, ChevronDown, PanelRightClose, Sparkles, X } from 'lucide-react';
 import { useApp } from '../../store/app';
 import type { CourseDoc } from '../../../shared/course.ts';
 import { scopeToHref, type AgentRole } from '../../domain/pipeline';
@@ -74,7 +74,7 @@ export function Assistant({ doc, embedded }: { doc: CourseDoc; embedded?: boolea
           <strong className="copilot-title">Assistant</strong>
           <div className="copilot-sub">{helper.agent}, your {helper.role}</div>
         </div>
-        <button className="icon-btn" aria-label="Close the assistant" onClick={() => setAssistantOpen(false)}><X /></button>
+        <button className="btn btn--sm btn--ghost" title="Hide the assistant panel (show it again from the top bar)" onClick={() => setAssistantOpen(false)}><PanelRightClose />Hide</button>
       </div>}
 
       <div className="copilot-list" ref={listRef} aria-live="polite">

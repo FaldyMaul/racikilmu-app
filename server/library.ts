@@ -10,12 +10,13 @@
  */
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync, copyFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import ffmpegStatic from 'ffmpeg-static';
 import type { AssetDoc, CustomVoice, PresenterId, VoiceChoice } from '../shared/course.ts';
 import { speech, type VoiceSpec } from './fal.ts';
 import { APP_DIR, DATA_DIR, ENV, now } from './util.ts';
+import { comingBack, syncLibrary } from './storage.ts';
 import { AVATAR_BOX } from '../shared/video.ts';
 
 const ffmpeg = ffmpegStatic as unknown as string;
@@ -98,10 +99,12 @@ function preparePose(p: Presenter, pose: Pose): Promise<void> {
   const k = `${p.id}/${pose.id}`;
   if (prep.has(k)) return prep.get(k)!;
   const job = (async () => {
+    const b = poseBase(p, pose.id);
+    // clips prepared earlier (on this server, or restored from storage) are used as they are
+    if (prepared(p, pose.id)) return;
     const src = join(ASSET_SRC, 'avatar_loop', pose.file);
     if (!existsSync(src)) throw new Error(`Avatar loop not found: ${pose.file}`);
     mkdirSync(join(LIB_DIR, 'presenters'), { recursive: true });
-    const b = poseBase(p, pose.id);
     // Each file is written under a temporary name and renamed when complete, so an interrupted
     // run (server restart) never leaves a half-written file that looks finished.
     const make = async (out: string, args: string[]) => {
@@ -120,6 +123,7 @@ function preparePose(p: Presenter, pose: Pose): Promise<void> {
     await make(`${b}.png`, ['-ss', '1', '-i', `${b}_loop.mp4`, '-frames:v', '1', '-vf', `${keyFilter(p)},format=rgba,scale=375:400:flags=lanczos`]);
     await make(`${b}.webm`, ['-i', `${b}_loop.mp4`, '-vf', `${keyFilter(p)},scale=375:400:flags=lanczos,format=yuva420p`,
       '-c:v', 'libvpx-vp9', '-pix_fmt', 'yuva420p', '-b:v', '700k', '-auto-alt-ref', '0', '-deadline', 'realtime', '-cpu-used', '8', '-an']);
+    syncLibrary();
   })();
   prep.set(k, job);
   job.then(() => prep.delete(k), (e) => { prep.delete(k); prepError.set(k, (e as Error).message); });
@@ -134,10 +138,19 @@ async function frameCount(file: string): Promise<number> {
   return m ? Number(m[1]) : 240;
 }
 
-/** Whether this server has the presenter's video clips (they are not in the hosted copy: real people's likeness). */
+/** The three prepared files of one pose (loop for the render, transparent still and preview clip). */
+const prepared = (p: Presenter, pose: string) => { const b = poseBase(p, pose); return existsSync(`${b}_loop.mp4`) && existsSync(`${b}.png`) && existsSync(`${b}.webm`); };
+/** The prepared files are on their way back from the storage bucket (the first seconds after a restart). */
+const arriving = (p: Presenter, pose: string) => ['_loop.mp4', '.png', '.webm'].every((x) => { const f = `${poseBase(p, pose)}${x}`; return existsSync(f) || comingBack(relative(DATA_DIR, f)); });
+
+/**
+ * Whether this server can show the presenter: every pose either prepared already (a hosted copy gets the prepared
+ * clips from its private storage bucket; they are never in the code repository: real people's likeness) or
+ * preparable from the original recordings on this computer.
+ */
 export function presenterAvailable(id: string) {
   const p = PRESENTERS[id as PresenterId];
-  return !!p && p.poses.every((ps) => existsSync(join(ASSET_SRC, 'avatar_loop', ps.file)));
+  return !!p && p.poses.every((ps) => prepared(p, ps.id) || arriving(p, ps.id) || existsSync(join(ASSET_SRC, 'avatar_loop', ps.file)));
 }
 
 /** Prepare every pose of every presenter in the background (a few minutes on first start). */
@@ -182,7 +195,7 @@ interface VoiceStore { generic: Record<string, 'ok' | 'failed'>; custom: CustomV
 function readVoices(): VoiceStore {
   try { return JSON.parse(readFileSync(voicesFile, 'utf8')); } catch { return { generic: {}, custom: [] }; }
 }
-function writeVoices(v: VoiceStore) { mkdirSync(LIB_DIR, { recursive: true }); writeFileSync(voicesFile, JSON.stringify(v, null, 1)); }
+function writeVoices(v: VoiceStore) { mkdirSync(LIB_DIR, { recursive: true }); writeFileSync(voicesFile, JSON.stringify(v, null, 1)); syncLibrary(); }
 const previewFile = (id: string) => join(VOICE_DIR, `${id}.mp3`);
 
 /** The MiniMax settings for a voice the lecturer picked. */
@@ -211,6 +224,7 @@ export async function voicePreview(choice: VoiceChoice): Promise<string> {
   mkdirSync(VOICE_DIR, { recursive: true });
   try {
     await speech(null, PREVIEW_TEXT, f, voiceSpec(choice));
+    syncLibrary(); // the paid preview is kept through restarts
     if (choice.kind === 'generic') { const s = readVoices(); s.generic[choice.id] = 'ok'; writeVoices(s); }
   } catch (e) {
     if (choice.kind === 'generic') { const s = readVoices(); s.generic[choice.id] = 'failed'; writeVoices(s); }

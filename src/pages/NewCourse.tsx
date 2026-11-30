@@ -5,7 +5,8 @@ import { ArrowLeft, ArrowRight, Check, FolderOpen, Loader2, Plus, ShieldCheck, T
 import { Page, PageHead, Segmented, ease } from '../components/ui';
 import { api, useApp } from '../store/app';
 import type { CourseSummary } from '../../shared/course.ts';
-import { FilePicker, UploadBar, fmtBytes, uploadAll, useUploadConfig, type Picked, type UploadProgress } from '../components/upload/Upload';
+import { FilePicker, UploadBar, UploadIncomplete, UploadOutcome, fmtBytes, rolesOf, uploadAll, useUploadConfig, type Picked, type UploadProgress, type UploadSession } from '../components/upload/Upload';
+import { CATEGORY_USE, FILE_CATEGORIES } from '../../shared/course.ts';
 
 const STEPS = ['About the course', 'Reference files', 'Video and grading', 'Check and create'] as const;
 
@@ -19,21 +20,30 @@ export function NewCourse() {
   const [roots, setRoots] = useState<string[]>(['']);
   const [picked, setPicked] = useState<Picked[]>([]);
   const [up, setUp] = useState<UploadProgress | null>(null);
+  const [session, setSession] = useState<UploadSession | null>(null);
+  const [failed, setFailed] = useState<{ path: string; error: string }[]>([]);
   const cfg = useUploadConfig();
   const [p, setP] = useState({ videosPerWeek: '2', minMinutes: '3', maxMinutes: '7', subtitleLanguage: 'id-ID', weeklyQuizPct: '70' });
   const go = (n: number) => { setDir(n > step ? 1 : -1); setStep(n); };
   const cleanRoots = roots.map((r) => r.trim().replace(/^"|"$/g, '')).filter(Boolean);
-  const problem = step === 0 && !f.title.trim() ? 'Give the course a title.' : step === 1 && !cleanRoots.length && !picked.length ? 'Add your reference folder or files.' : null;
+  const problem = step === 0 && !f.title.trim() ? 'Give the course a title.' : step === 1 && !cleanRoots.length && !picked.length ? 'Choose your reference files.' : null;
 
-  const create = async () => {
+  /** Send the files (only those not sent yet), then create the course. skipFailed: go on with the files that arrived. */
+  const create = async (skipFailed = false) => {
     setCreating(true);
     try {
-      const upload = picked.length ? await uploadAll(picked, cfg?.maxFileMb ?? 300, setUp) : undefined;
-      const s = await api<CourseSummary>('POST', '/courses', { ...f, roots: cleanRoots, upload, ...p });
-      toast('Course created. The assistant is reading your folders.', 'success');
-      nav(`/c/${s.id}/sources`);
+      let s: UploadSession | null = session;
+      if (picked.length && !(skipFailed && s)) {
+        try { s = await uploadAll(picked, cfg?.maxFileMb ?? 300, setUp, session ?? undefined); setFailed([]); }
+        catch (e) { if (e instanceof UploadIncomplete) { setSession(e.session); setFailed(e.failed); setCreating(false); return; } throw e; }
+      }
+      const arrived = picked.filter((x) => !s || s.sent.includes(x.path));
+      const c = await api<CourseSummary>('POST', '/courses', { ...f, roots: cleanRoots, upload: s?.id, roles: rolesOf(arrived), ...p });
+      toast(arrived.length ? `Course created. ${arrived.length} file${arrived.length === 1 ? '' : 's'} arrived; the assistant is reading them now.` : 'Course created. The assistant is reading your folders.', 'success');
+      nav(`/c/${c.id}/sources`);
     } catch (e) { toast((e as Error).message, 'error'); setCreating(false); setUp(null); }
   };
+  const byCat = FILE_CATEGORIES.map((c) => ({ c, n: picked.filter((x) => x.category === c).length })).filter((x) => x.n);
 
   return (
     <Page>
@@ -65,8 +75,8 @@ export function NewCourse() {
             {step === 1 && (
               <div className="wz-body">
                 <h2 className="wz-title">Your reference files</h2>
-                <p className="secondary">Add the folder that holds your curriculum document, books, articles, datasets and apps. The assistant only uses what you add here, and you check the list before anything is sent to the AI.</p>
-                <FilePicker value={picked} onChange={setPicked} maxFileMb={cfg?.maxFileMb ?? 300} />
+                <p className="secondary">Choose your curriculum document, books, articles, datasets and apps. Then check the category of each file: it tells the AI how to read and use the file. The assistant only uses what you add here, and you check the list again before anything is sent to the AI.</p>
+                <FilePicker value={picked} onChange={(v) => { setPicked(v); setSession(null); setFailed([]); }} maxFileMb={cfg?.maxFileMb ?? 300} status={up?.perFile} locked={creating} />
                 {cfg?.localFolders && (
                   <details className="local-paths" open={roots.some((r) => r.trim()) || undefined}>
                     <summary>Or read a folder on this computer (only when RacikIlmu runs on your own computer)</summary>
@@ -116,8 +126,9 @@ export function NewCourse() {
                 <dl className="review-list">
                   <div><dt>Course</dt><dd>{f.title} <span className="muted">{f.code && `· ${f.code} `}· {f.sks} credits · {f.weeks} weeks · {f.language === 'id-ID' ? 'Bahasa Indonesia' : 'English'}</span></dd></div>
                   <div><dt>Students</dt><dd>{f.audience || <span className="muted">Not described</span>}</dd></div>
-                  <div><dt>Reference files</dt><dd>{picked.length > 0 && <span style={{ display: 'block' }}>{picked.length} files to send ({fmtBytes(picked.reduce((a, x) => a + x.file.size, 0))})</span>}{cleanRoots.map((r) => <span key={r} className="mono" style={{ display: 'block' }}>{r}</span>)}</dd></div>
-                  {up && <div className="span-all"><UploadBar p={up} /></div>}
+                  <div><dt>Reference files</dt><dd>{picked.length > 0 && <span style={{ display: 'block' }}>{picked.length} files to send ({fmtBytes(picked.reduce((a, x) => a + x.file.size, 0))}): {byCat.map((x) => `${x.n} ${CATEGORY_USE[x.c].label.toLowerCase()}`).join(', ')}</span>}{picked.length > 0 && !picked.some((x) => x.category === 'curriculum') && <span className="field-error" style={{ display: 'block' }}>No file is marked as the curriculum document (go back to step 2 to choose it).</span>}{cleanRoots.map((r) => <span key={r} className="mono" style={{ display: 'block' }}>{r}</span>)}</dd></div>
+                  {up && !failed.length && <div className="span-all"><UploadBar p={up} /></div>}
+                  {failed.length > 0 && session && <div className="span-all"><UploadOutcome sent={session.sent.length} failed={failed} onRetry={() => create()} onSkip={() => create(true)} /></div>}
                   <div><dt>Videos</dt><dd>{p.videosPerWeek} per week, {p.minMinutes}–{p.maxMinutes} minutes, {p.subtitleLanguage === 'id-ID' ? 'Indonesian' : 'English'} subtitles</dd></div>
                   <div><dt>Grading</dt><dd>{p.weeklyQuizPct}% weekly quizzes, {100 - (Number(p.weeklyQuizPct) || 0)}% final assessment</dd></div>
                 </dl>
@@ -131,7 +142,7 @@ export function NewCourse() {
           <span className="spacer" />
           {step < STEPS.length - 1
             ? <button className="btn btn--primary" disabled={!!problem} onClick={() => go(step + 1)}>Continue<ArrowRight /></button>
-            : <button className="btn btn--accent" disabled={creating} onClick={create}>{creating ? <Loader2 className="spin" /> : null}{creating && up ? 'Sending your files…' : 'Create the course'}<ArrowRight /></button>}
+            : <button className="btn btn--accent" disabled={creating} onClick={() => create()}>{creating ? <Loader2 className="spin" /> : null}{creating && up ? 'Sending your files…' : 'Create the course'}<ArrowRight /></button>}
         </div>
       </div>
     </Page>

@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Check, ChevronRight, CloudUpload, FolderOpen, Link2, RefreshCw, Trash2, TriangleAlert } from 'lucide-react';
-import { FilePicker, UploadBar, uploadAll, useUploadConfig, type Picked, type UploadProgress } from '../../components/upload/Upload';
+import { Check, ChevronRight, CloudUpload, FolderOpen, Info, Link2, RefreshCw, Trash2, TriangleAlert, X } from 'lucide-react';
+import { CATEGORY_ICON, CategoryGuide, FilePicker, UploadBar, UploadIncomplete, UploadOutcome, rolesOf, uploadAll, useUploadConfig, type Picked, type UploadProgress, type UploadSession } from '../../components/upload/Upload';
 import { Modal, Page } from '../../components/ui';
 import { StepFooter, StepHead, useCourse } from '../../components/guide/StepGuide';
-import type { SourceDoc, SourceRole } from '../../../shared/course.ts';
+import { CATEGORY_USE, FILE_CATEGORIES, type FileCategory, type SourceDoc, type SourceRole } from '../../../shared/course.ts';
 import { isBusy, useApp } from '../../store/app';
 import { SOURCE_ROLE, fmtDate } from '../../domain/pipeline';
 import { Working, useScope } from './common';
@@ -25,11 +25,31 @@ export function Sources() {
   const [adding, setAdding] = useState(false);
   const [picked, setPicked] = useState<Picked[]>([]);
   const [up, setUp] = useState<UploadProgress | null>(null);
+  const [session, setSession] = useState<UploadSession | null>(null);
+  const [failed, setFailed] = useState<{ path: string; error: string }[]>([]);
+  const [added, setAdded] = useState<string[] | null>(null);
+  const [guide, setGuide] = useState(false);
+  const [sending, setSending] = useState(false);
   const cfg = useUploadConfig();
   const toast = useApp((s) => s.toast);
   // Unknown kinds fall into "Other" so no file is ever hidden.
   const groups = useMemo(() => ORDER.map((r) => ({ role: r, items: (doc?.sources ?? []).filter((s) => (ORDER.includes(s.role) ? s.role : 'other') === r) })).filter((g) => g.items.length), [doc?.sources]);
   if (!doc) return null;
+  const closeAdd = () => { setAdding(false); setPicked([]); setSession(null); setFailed([]); setUp(null); };
+  /** Send the chosen files (only those not sent yet) and add them to the course. skipFailed: go on with what arrived. */
+  const send = async (skipFailed = false) => {
+    setSending(true);
+    try {
+      let s = session;
+      if (!(skipFailed && s)) {
+        try { s = await uploadAll(picked, cfg?.maxFileMb ?? 300, setUp, session ?? undefined); }
+        catch (e) { if (e instanceof UploadIncomplete) { setSession(e.session); setFailed(e.failed); return; } throw e; }
+      }
+      const arrived = picked.filter((x) => s!.sent.includes(x.path));
+      const d = await act(doc.id, 'POST', '/references', { upload: s!.id, roles: rolesOf(arrived) });
+      if (d) { setAdded(arrived.map((x) => x.file.name)); closeAdd(); }
+    } catch (e) { toast((e as Error).message, 'error'); setUp(null); } finally { setSending(false); }
+  };
   const approved = doc.decisions.filter((d) => d.gate === 'sources').at(-1);
   const scanning = isBusy(doc, 'scan');
   const ready = doc.sources.filter((s) => s.status === 'ready').length;
@@ -46,7 +66,8 @@ export function Sources() {
           : <button className="btn btn--accent" disabled={scanning || !ready} onClick={() => act(doc.id, 'POST', '/sources/approve', undefined, 'Reference list approved')}><Check />Approve this list</button>}
       </>} />
 
-      <Working doc={doc} kind="scan" title="Reading your folders" />
+      <Working doc={doc} kind="scan" title="Reading your files" />
+      {added && <div className="up-done" role="status" style={{ marginBottom: 16 }}><Check aria-hidden="true" /><span className="grow"><strong>{added.length} file{added.length === 1 ? '' : 's'} added{scanning ? '. The assistant is reading them now.' : ' and read.'}</strong> {added.slice(0, 8).join(', ')}{added.length > 8 ? ` and ${added.length - 8} more` : ''}. Check their categories below, then approve the list again.</span><button className="icon-btn icon-btn--sm" aria-label="Hide this note" onClick={() => setAdded(null)}><X /></button></div>}
 
       <div className="stat-row">
         <div className="stat card"><Check aria-hidden="true" /><span className="stat-value tabular">{ready}</span><span className="stat-label">files ready</span></div>
@@ -60,7 +81,8 @@ export function Sources() {
       </section>
 
       <section className="section">
-        <div className="section-head"><h2>What was found</h2><p>Click a file for details</p></div>
+        <div className="section-head"><h2>What was found, by category</h2><p>The category tells the AI how to use a file. Click a file to change it.</p><span className="spacer" /><button className="btn btn--sm btn--ghost" aria-expanded={guide} onClick={() => setGuide((g) => !g)}><Info />{guide ? 'Hide the guide' : 'What do the categories mean?'}</button></div>
+        {guide && <div style={{ marginBottom: 14 }}><CategoryGuide /></div>}
         <div className="src-groups">
           {groups.map((g) => {
             const R = SOURCE_ROLE[g.role]; const Icon = R.icon;
@@ -94,11 +116,12 @@ export function Sources() {
       <Modal open={!!open} onClose={() => setOpen(null)} title={open?.title ?? ''} width={640} footer={<button className="btn btn--primary" onClick={() => setOpen(null)}>Close</button>}>
         {open && (
           <div className="stack" style={{ gap: 12 }}>
-            <div className="row-wrap"><span className="chip chip--lg" data-tone={STATUS[open.status].tone}>{STATUS[open.status].label}</span><span className="chip chip--lg">{SOURCE_ROLE[open.role].label}</span>{open.words ? <span className="chip chip--lg">{open.words.toLocaleString()} words</span> : null}{open.pages ? <span className="chip chip--lg">{open.pages} pages</span> : null}{open.lecturerOnly && <span className="chip chip--lg" data-tone="navy">Lecturer only</span>}</div>
+            <div className="row-wrap"><span className="chip chip--lg" data-tone={STATUS[open.status].tone}>{STATUS[open.status].label}</span><span className="chip chip--lg">{CATEGORY_USE[open.lecturerOnly && open.role === 'notes' ? 'answer_key' : open.role].label}</span>{open.words ? <span className="chip chip--lg">{open.words.toLocaleString()} words</span> : null}{open.pages ? <span className="chip chip--lg">{open.pages} pages</span> : null}{open.lecturerOnly && <span className="chip chip--lg" data-tone="navy">Lecturer only</span>}</div>
             {open.lecturerOnly && <p className="callout" style={{ margin: 0 }}>This looks like an answer key or solution. It is never quoted to students and stays out of the student package.</p>}
             {open.role === 'index' && <p className="callout" style={{ margin: 0 }}>This file is mainly a list of web links. The books it names were not read, so it is never quoted or listed as a reference.</p>}
             <p>{STATUS[open.status].help}</p>
             {open.relPath && <p className="mono muted" style={{ wordBreak: 'break-all' }}>{open.relPath}</p>}
+            {open.kind === 'file' && <CategoryPick doc={doc} s={open} disabled={scanning} onDone={() => setOpen(null)} />}
             {open.kind === 'file' && open.root && open.root === doc.uploadRoot && open.relPath && (
               <button className="btn btn--sm btn--danger-ghost" style={{ alignSelf: 'flex-start' }} disabled={scanning} onClick={async () => { const rel = open.relPath!; setOpen(null); await act(doc.id, 'DELETE', `/references?path=${encodeURIComponent(rel)}`, undefined, 'File removed. Reading the list again.'); }}><Trash2 />Remove this file</button>
             )}
@@ -107,16 +130,14 @@ export function Sources() {
           </div>
         )}
       </Modal>
-      <Modal open={adding} onClose={() => { if (!up) { setAdding(false); setPicked([]); } }} title="Add files" width={720}
-        footer={<><button className="btn btn--ghost" disabled={!!up} onClick={() => { setAdding(false); setPicked([]); }}>Cancel</button>
-          <button className="btn btn--accent" disabled={!picked.length || !!up} onClick={async () => {
-            try { const id = await uploadAll(picked, cfg?.maxFileMb ?? 300, setUp); await act(doc.id, 'POST', '/references', { upload: id }, 'Files added. The assistant is reading them.'); setAdding(false); setPicked([]); }
-            catch (e) { toast((e as Error).message, 'error'); } finally { setUp(null); }
-          }}><CloudUpload />{up ? 'Sending…' : `Add ${picked.length || ''} file${picked.length === 1 ? '' : 's'}`}</button></>}>
+      <Modal open={adding} onClose={() => { if (!sending) closeAdd(); }} title="Add files" width={760}
+        footer={<><button className="btn btn--ghost" disabled={sending} onClick={closeAdd}>Cancel</button>
+          <button className="btn btn--accent" disabled={!picked.length || sending} onClick={() => send()}><CloudUpload />{sending ? 'Sending…' : failed.length ? 'Send again' : `Add ${picked.length || ''} file${picked.length === 1 ? '' : 's'}`}</button></>}>
         <div className="stack" style={{ gap: 12 }}>
           <p className="secondary" style={{ margin: 0 }}>New files join the files you already gave. A file with the same name in the same folder replaces the old one. You check the list again afterwards.</p>
-          <FilePicker value={picked} onChange={setPicked} maxFileMb={cfg?.maxFileMb ?? 300} compact />
-          {up && <UploadBar p={up} />}
+          <FilePicker value={picked} onChange={(v) => { setPicked(v); setSession(null); setFailed([]); }} maxFileMb={cfg?.maxFileMb ?? 300} compact status={up?.perFile} locked={sending} />
+          {up && sending && <UploadBar p={up} />}
+          {failed.length > 0 && session && <UploadOutcome sent={session.sent.length} failed={failed} onRetry={() => send()} onSkip={() => send(true)} />}
         </div>
       </Modal>
       <Modal open={showIssues} onClose={() => setShowIssues(false)} title="Issues to read" width={680} footer={<button className="btn btn--primary" onClick={() => setShowIssues(false)}>Close</button>}>
@@ -131,5 +152,28 @@ export function Sources() {
         </div>
       </Modal>
     </Page>
+  );
+}
+
+/** Change what the AI does with one file. */
+function CategoryPick({ doc, s, disabled, onDone }: { doc: { id: string }; s: SourceDoc; disabled: boolean; onDone: () => void }) {
+  const act = useApp((x) => x.act);
+  const now: FileCategory = s.lecturerOnly && s.role === 'notes' ? 'answer_key' : s.role;
+  return (
+    <fieldset className="pf" style={{ padding: 12 }} disabled={disabled}>
+      <legend>Category {s.roleSet ? '(chosen by you)' : '(guessed from the name)'}</legend>
+      <div className="cat-pick" role="radiogroup" aria-label="Category">
+        {FILE_CATEGORIES.map((c) => {
+          const I = CATEGORY_ICON[c];
+          return (
+            <label key={c} data-on={c === now || undefined}>
+              <input type="radio" name="cat" checked={c === now} onChange={async () => { if (c !== now && (await act(doc.id, 'PATCH', `/sources/${s.id}`, { category: c }, `Now used as: ${CATEGORY_USE[c].label.toLowerCase()}. Approve the list again.`))) onDone(); }} />
+              <I aria-hidden="true" style={{ width: 16, flex: 'none', marginTop: 2 }} />
+              <span><strong>{CATEGORY_USE[c].label}</strong><small>{CATEGORY_USE[c].use}</small></span>
+            </label>
+          );
+        })}
+      </div>
+    </fieldset>
   );
 }

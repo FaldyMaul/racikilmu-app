@@ -41,14 +41,22 @@ export const status = { restoredCourses: 0, mediaPending: 0, lastError: '', last
 
 const toKey = (rel: string) => PREFIX + rel.split(sep).join('/');
 const sig = (abs: string) => { const s = statSync(abs); return `${s.size}:${Math.round(s.mtimeMs)}`; };
-/** Mirrored: everything under courses/ except temporary build folders and half-written files; plus job_times.json. */
+/**
+ * Mirrored: everything under courses/ except temporary build folders and half-written files; job_times.json;
+ * and the studio library that the lecturer builds up: presenter clips prepared for videos (library/presenters,
+ * put there once from the lecturer's own computer; real people's likeness, so never in the code repository),
+ * the voice list (voices.json, with cloned voices) and voice previews (library/voices).
+ */
+const LIB_KEEP = /^library[\\/](presenters[\\/][^\\/]+\.(mp4|webm|png)|voices\.json|voices[\\/][^\\/]+\.mp3)$/;
 const mirrored = (rel: string) => {
   const p = rel.split(/[\\/]/);
   if (rel === 'job_times.json') return true;
-  return p[0] === 'courses' && !p.includes('build') && !/\.(tmp|part)$/.test(rel) && !p.some((x) => x.startsWith('.'));
+  if (/\.(tmp|part)$/.test(rel) || /\.part\.\w+$/.test(rel) || p.some((x) => x.startsWith('.'))) return false;
+  if (p[0] === 'library') return LIB_KEEP.test(rel);
+  return p[0] === 'courses' && !p.includes('build');
 };
-/** Media (slides, voice, video) can come back after the server is already answering. */
-const isMedia = (rel: string) => { const p = rel.split(/[\\/]/); return p[0] === 'courses' && p[2] === 'files'; };
+/** Media (slides, voice, video, presenter clips) can come back after the server is already answering. */
+const isMedia = (rel: string) => { const p = rel.split(/[\\/]/); return (p[0] === 'courses' && p[2] === 'files') || (p[0] === 'library' && p[1] !== 'voices.json'); };
 
 function walk(abs: string, out: string[] = []) {
   if (!existsSync(abs)) return out;
@@ -84,6 +92,9 @@ async function pool<T>(xs: T[], n: number, fn: (x: T) => Promise<void>) {
 let mediaDone: Promise<void> = Promise.resolve();
 /** Resolves when every file of the bucket is back on the local disk (video making waits for it). */
 export const mediaReady = () => mediaDone;
+/** Files that are in the bucket and still on their way back to this server after a restart (paths with "/"). */
+const coming = new Set<string>();
+export const comingBack = (rel: string) => coming.has(rel.split(sep).join('/'));
 
 /**
  * Bring the bucket's copy back before the server starts answering: course documents, reference texts and
@@ -100,7 +111,10 @@ export async function restore() {
   status.restoredCourses = new Set(all.filter((o) => o.rel.endsWith(`${sep}course.json`)).map((o) => o.rel)).size;
   status.mediaPending = media.length;
   console.log(`[storage] restored ${core.length} files (${status.restoredCourses} courses) from the bucket in ${((Date.now() - t0) / 1000).toFixed(1)} s; ${media.length} media files continue in the background`);
-  mediaDone = pool(media, 4, async (o) => { await download(o.key, o.rel); status.mediaPending--; }).then(() => { status.mediaPending = 0; });
+  for (const o of media) coming.add(o.rel.split(sep).join('/'));
+  // presenter clips first: the video studio shows the presenters as soon as their clips are back
+  media.sort((a, b) => Number(b.rel.startsWith('library')) - Number(a.rel.startsWith('library')));
+  mediaDone = pool(media, 4, async (o) => { try { await download(o.key, o.rel); } finally { coming.delete(o.rel.split(sep).join('/')); status.mediaPending--; } }).then(() => { status.mediaPending = 0; coming.clear(); });
 }
 
 /** A file that is asked for before the background restore reached it: fetch it now. */
@@ -113,31 +127,43 @@ export async function fetchIfMissing(abs: string) {
 
 const timers = new Map<string, NodeJS.Timeout>();
 const running = new Map<string, Promise<void>>();
+/** Courses deleted on this server: a sync that was already on its way must not upload them again. */
+const removed = new Set<string>();
+const LIBRARY = '@library';
 
 /** Upload what changed in one course (debounced). Removes from the bucket only files this server knew and that are now gone. */
 export function syncCourse(id: string, delayMs = 2500) {
-  if (!s3) return;
+  if (!s3 || removed.has(id)) return;
   clearTimeout(timers.get(id));
   timers.set(id, setTimeout(() => { void runSync(id); }, delayMs));
 }
+/** A course created (or put back) on this server is stored again, even if a course with its id was deleted earlier. */
+export const allowCourse = (id: string) => { removed.delete(id); };
+/** Upload what changed in the studio library (voice list, voice previews, presenter clips). */
+export const syncLibrary = (delayMs = 2500) => syncCourse(LIBRARY, delayMs);
 
 async function runSync(id: string): Promise<void> {
   const prev = running.get(id);
   if (prev) { await prev; return runSync(id); }
+  if (removed.has(id)) return;
   const job = (async () => {
-    const base = join(DATA_DIR, 'courses', id);
+    const lib = id === LIBRARY;
+    const base = lib ? join(DATA_DIR, 'library') : join(DATA_DIR, 'courses', id);
     const files = walk(base).map((abs) => relative(DATA_DIR, abs)).filter(mirrored);
-    files.push(...(existsSync(join(DATA_DIR, 'job_times.json')) ? ['job_times.json'] : []));
-    const changed = files.filter((rel) => { try { return known.get(rel) !== sig(join(DATA_DIR, rel)); } catch { return false; } });
+    if (!lib) files.push(...(existsSync(join(DATA_DIR, 'job_times.json')) ? ['job_times.json'] : []));
+    const changed = files.filter((rel) => { try { return !removed.has(id) && known.get(rel) !== sig(join(DATA_DIR, rel)); } catch { return false; } });
     // course.json last, so a restore never finds a document that points to files not uploaded yet
     changed.sort((a, b) => Number(a.endsWith('course.json')) - Number(b.endsWith('course.json')));
     await pool(changed, 4, async (rel) => {
+      if (removed.has(id)) return;
       const abs = join(DATA_DIR, rel); const s = sig(abs);
       await s3!.send(new PutObjectCommand({ Bucket: BUCKET, Key: toKey(rel), Body: createReadStream(abs), ContentLength: statSync(abs).size }));
       known.set(rel, s);
     });
+    if (removed.has(id)) return;
     const here = new Set(files);
-    const gone = [...known.keys()].filter((rel) => rel.startsWith(`courses${sep}${id}${sep}`) && !here.has(rel));
+    // the library is only added to: a presenter clip missing on this server is never deleted from the bucket
+    const gone = lib ? [] : [...known.keys()].filter((rel) => rel.startsWith(`courses${sep}${id}${sep}`) && !here.has(rel));
     for (let i = 0; i < gone.length; i += 500) {
       const part = gone.slice(i, i + 500);
       await s3!.send(new DeleteObjectsCommand({ Bucket: BUCKET, Delete: { Objects: part.map((rel) => ({ Key: toKey(rel) })) } }));
@@ -159,7 +185,10 @@ export async function flush() {
 /** A deleted course leaves the bucket too. */
 export async function removeCourse(id: string) {
   if (!s3) return;
+  removed.add(id);
   clearTimeout(timers.get(id)); timers.delete(id);
+  // an upload of this course that is already under way finishes first, then everything is deleted
+  await running.get(id)?.catch(() => undefined);
   try {
     const keys = (await listAll(`${PREFIX}courses/${id}/`)).map((o) => o.key);
     for (let i = 0; i < keys.length; i += 500) await s3.send(new DeleteObjectsCommand({ Bucket: BUCKET, Delete: { Objects: keys.slice(i, i + 500).map((Key) => ({ Key })) } }));

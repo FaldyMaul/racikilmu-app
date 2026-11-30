@@ -62,15 +62,27 @@ is lost then ("This course does not exist"). Two ways to keep them:
    *Environment* (never in the repo):
    `RACIKILMU_S3_BUCKET`, `RACIKILMU_S3_ENDPOINT` (for R2: `https://<account-id>.r2.cloudflarestorage.com`),
    `RACIKILMU_S3_ACCESS_KEY_ID`, `RACIKILMU_S3_SECRET_ACCESS_KEY` (`RACIKILMU_S3_REGION` is `auto` for R2).
-   The server then copies every change to the bucket (`server/storage.ts`) and restores everything when it starts.
+   The server then copies every change to the bucket (`server/storage.ts`) and restores everything when it starts:
+   the courses, and the studio library (the voice list with cloned voices, voice previews and the presenter clips).
+
+   **Presenters on a hosted copy.** The presenter clips show real people, so they are never in this repository or the
+   container image. To show Prof. Arman and Hermawan Kartajaya on a hosted copy, copy the prepared clips from your own
+   computer into the private bucket once: start the app locally so it prepares them (`server-data/library/presenters`),
+   then run `node scripts/push-presenters.mjs <file-with-the-bucket-keys>` (a file outside the repository with
+   `RACIKILMU_S3_*` lines and a key with write access). The hosted app picks them up at its next start. Lip-sync stays off:
+   the presenter is a short repeating clip with several poses.
 2. **A Render persistent disk (paid plan).** Mount it, set `RACIKILMU_DATA` to the mount path and `RACIKILMU_DURABLE_DISK=1`.
 
 Without either, the app shows a warning, and every browser keeps a copy of each course it opened: the home page
 then offers to **put a lost course back** (texts, plans, materials, quizzes, video plans; reference files and videos
 must be added or made again).
 
-**Memory.** Making a video runs Chromium and ffmpeg; 512 MB is tight. The container sets `RACIKILMU_LOW_MEMORY=1`
-and `RACIKILMU_FFMPEG_THREADS=1`. If Render still restarts during "Make the video", use a plan with more memory.
+**Memory and CPU.** Making a video runs Chromium (to draw the designed slides) and ffmpeg (to encode); Render's free plan
+has 512 MB and 0.1 CPU. The container sets `RACIKILMU_LOW_MEMORY=1` and `RACIKILMU_FFMPEG_THREADS=1`: the browser then
+starts per slide (without its 3D engine unless the slide draws 3D) and closes before ffmpeg encodes, so the two never
+run together. `RACIKILMU_FF_BENCH=1` logs each step's peak memory (`[capture]` and `[ffmpeg]` lines). If the service
+still restarts during "Make the video", it ran out of memory: the course is kept (storage bucket), the video shows
+"did not finish", and the video needs a plan with more memory (2 GB or more) or making on your own computer.
 
 ## Structure
 
@@ -89,6 +101,8 @@ docs/        product blueprint, data model, prompt map, QA reports
 - `docs/VIDEO_STUDIO.md`: the video studio (choices, how a video is made, Module 10/11 benchmark, QA)
 - `docs/VIDEO_QA_ROUND_4.md`: video builder QA round 4 (set-up first, one canvas, worked-example looks) and its results
 - `docs/QA_REPORT_5_HOSTED.md`: the hosted (Render) end-to-end QA: lost courses, storage, assistant, write all weeks
+- `docs/QA_REPORT_6_HOSTED.md`: after connecting storage: uploads with categories, assistant panel, competencies, final parts, review flags, notes for the AI, video crash recovery, presenters from the bucket
+- `docs/AI_AGENT_SPEC.md`: specification for the next assistant agent (tools, change sets, evaluation)
 
 Automatic checks are technical evidence only. They do not replace the lecturer's reading,
 academic review, or the quality-review decision.

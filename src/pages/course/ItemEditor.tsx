@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowDown, ArrowRight, ArrowUp, BookOpen, Plus, Sparkles, Trash2, TriangleAlert } from 'lucide-react';
+import { ArrowDown, ArrowRight, ArrowUp, BookOpen, Check, Loader2, Plus, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Wand2 } from 'lucide-react';
 import { Sheet, Tabs, Tip, TypeBadge } from '../../components/ui';
 import { useCourseBase } from '../../components/guide/StepGuide';
 import { citeable, type Bloom, type CourseDoc, type Item } from '../../../shared/course.ts';
 import { useApp } from '../../store/app';
 import { BLOOM_ORDER, itemBuilderPath, itemTypeDef } from '../../domain/pipeline';
+import type { Flag } from './Outline';
 
 export const subTitle = (doc: CourseDoc, id: string) => doc.design?.competencies.flatMap((c) => c.subs).find((s) => s.id === id)?.title ?? id;
 
@@ -21,7 +22,7 @@ const verbLevel = (s: string) => VERBS.find(([, re]) => re.test(s.trim()))?.[0] 
 
 type Tab = 'brief' | 'outcomes' | 'competency' | 'sources';
 
-export function ItemEditor({ doc, itemKey, onClose }: { doc: CourseDoc; itemKey: string | null; onClose: () => void }) {
+export function ItemEditor({ doc, itemKey, onClose, flags, onFinal }: { doc: CourseDoc; itemKey: string | null; onClose: () => void; flags?: Flag[]; onFinal?: () => void }) {
   const [tab, setTab] = useState<Tab>('brief');
   useEffect(() => setTab('brief'), [itemKey]);
   const week = doc.outline?.weeks.find((w) => w.items.some((i) => i.key === itemKey));
@@ -31,9 +32,11 @@ export function ItemEditor({ doc, itemKey, onClose }: { doc: CourseDoc; itemKey:
     <Sheet open={!!item} onClose={onClose}
       eyebrow={item && <><TypeBadge type={item.type} /><span className="chip">Week {week?.week}</span>{changed && <span className="chip" data-tone="accent">Changed since approval</span>}</>}
       title={item ? <Title doc={doc} item={item} /> : ''}
-      footer={item && week && <Footer doc={doc} item={item} week={week.week} finalWeek={week.finalWeek} onClose={onClose} />}>
+      footer={item && week && <Footer doc={doc} item={item} week={week.week} finalWeek={week.finalWeek} onClose={onClose} onFinal={onFinal} />}>
       {item && week && (
         <>
+          {flags?.length ? <ul className="flag-list" style={{ marginBottom: 12 }} aria-label="Why this item needs a look">{flags.map((f, i) => <li key={i} data-tone={f.level === 'fix' ? 'fix' : undefined}><TriangleAlert aria-hidden="true" /><span><strong>{f.level === 'fix' ? 'Fix before approving: ' : 'Check: '}</strong>{f.text}</span></li>)}</ul> : null}
+          {!week.finalWeek && <Suggest doc={doc} item={item} />}
           <Tabs label="Item sections" value={tab} onChange={setTab} items={[{ id: 'brief', label: 'Description' }, { id: 'outcomes', label: 'Outcomes', count: item.outcomes.length }, { id: 'competency', label: 'Competency' }, { id: 'sources', label: 'Sources', count: item.sources.length }]} />
           <div style={{ paddingTop: 18 }}>
             {tab === 'brief' && <Brief doc={doc} item={item} week={week.week} />}
@@ -161,16 +164,56 @@ function Sources({ doc, item }: { doc: CourseDoc; item: Item }) {
   );
 }
 
-function Footer({ doc, item, week, finalWeek, onClose }: { doc: CourseDoc; item: Item; week: number; finalWeek: boolean; onClose: () => void }) {
+function Footer({ doc, item, week, finalWeek, onClose, onFinal }: { doc: CourseDoc; item: Item; week: number; finalWeek: boolean; onClose: () => void; onFinal?: () => void }) {
   const act = useApp((s) => s.act); const base = useCourseBase();
   const b = itemTypeDef(item.type).builder;
   const where = b === 'videos' ? 'Open the video' : b === 'assessment' ? 'Open the quiz' : 'Open the written item';
   return (
     <>
       {!finalWeek && <button className="btn btn--ghost" style={{ color: 'var(--c-danger)' }} onClick={() => { act(doc.id, 'DELETE', `/outline/item/${encodeURIComponent(item.key)}`, undefined, 'Item removed. Use Undo to bring it back.'); onClose(); }}><Trash2 />Remove</button>}
+      {finalWeek && <button className="btn btn--ghost" style={{ color: 'var(--c-danger)' }} onClick={() => { act(doc.id, 'PATCH', `/final/${item.type}`, { selected: false }, 'Part switched off. Give its points to another part (Final assessment parts).'); onClose(); }}><Trash2 />Switch this part off</button>}
+      {finalWeek && onFinal && <button className="btn btn--ghost" onClick={() => { onClose(); onFinal(); }}><SlidersHorizontal />All final parts</button>}
       <span className="spacer" />
       {doc.outline?.approved && <Link to={`${base}/${itemBuilderPath(item.key, item.type, week, finalWeek)}`} className="btn">{where}<ArrowRight /></Link>}
       <button className="btn btn--primary" onClick={onClose}>Done</button>
     </>
+  );
+}
+
+/** For a new (or thin) item: the AI suggests what it could be; nothing changes until the lecturer presses "Use this". */
+function Suggest({ doc, item }: { doc: CourseDoc; item: Item }) {
+  const act = useApp((s) => s.act);
+  const [busy, setBusy] = useState(false);
+  const sg = doc.outline?.itemSuggestions?.[item.key];
+  const thin = /^new (item|video)$/i.test(item.title.trim()) || !item.description.trim() || !item.outcomes.length;
+  const path = `/outline/item/${encodeURIComponent(item.key)}`;
+  const ask = async () => { setBusy(true); await act(doc.id, 'POST', `${path}/suggest`); setBusy(false); };
+  const sub = (id: string) => subTitle(doc, id);
+  if (sg) return (
+    <div className="sugg-box" style={{ marginBottom: 14 }} role="status">
+      <strong>The AI suggests</strong>
+      <dl>
+        <dt>Title</dt><dd>{sg.title}</dd>
+        <dt>Covers</dt><dd>{sg.description}</dd>
+        {sg.look && <><dt>How it looks</dt><dd>{sg.look}</dd></>}
+        <dt>Outcomes</dt><dd>{sg.outcomes.join(' · ')}</dd>
+        <dt>Level · time</dt><dd>{sg.bloom} · {sg.minutes} min</dd>
+        <dt>Competency</dt><dd>{sub(sg.mainCompetency)}{sg.alsoCompetencies.length ? ` (also ${sg.alsoCompetencies.map(sub).join(', ')})` : ''}</dd>
+        <dt>Sources</dt><dd>{sg.sources.map((id) => doc.sources.find((x) => x.id === id)?.title ?? id).join('; ') || 'none fitted'}</dd>
+        {sg.why && <><dt>Why</dt><dd>{sg.why}</dd></>}
+      </dl>
+      <div className="row" style={{ gap: 8 }}>
+        <button className="btn btn--sm btn--primary" onClick={() => act(doc.id, 'POST', `${path}/use-suggestion`, undefined, 'Suggestion used. You can still change every field.')}><Check />Use this</button>
+        <button className="btn btn--sm" disabled={busy} onClick={ask}>{busy ? <Loader2 className="spin" /> : <Wand2 />}Suggest another</button>
+        <button className="btn btn--sm btn--ghost" onClick={() => act(doc.id, 'POST', `${path}/drop-suggestion`)}>Dismiss</button>
+      </div>
+    </div>
+  );
+  return (
+    <div className="row" style={{ gap: 10, marginBottom: 14, padding: '10px 12px', borderRadius: 12, background: thin ? 'var(--c-surface-ice)' : 'var(--c-surface-2)' }}>
+      <Wand2 aria-hidden="true" style={{ width: 18, color: 'var(--c-accent-text)', flex: 'none' }} />
+      <span className="grow" style={{ fontSize: 13.5 }}>{thin ? <><strong>Not sure what to put here?</strong> The AI can suggest a title, what it covers, outcomes, level, time and sources{item.type === 'video_lecture' ? ', and how the video could look' : ''}, from this week and your files.</> : 'Let the AI suggest a sharper version of this item (you choose whether to use it).'}</span>
+      <button className={`btn btn--sm${thin ? ' btn--primary' : ''}`} disabled={busy} onClick={ask}>{busy ? <Loader2 className="spin" /> : <Sparkles />}{busy ? 'Thinking…' : 'Suggest with AI'}</button>
+    </div>
   );
 }

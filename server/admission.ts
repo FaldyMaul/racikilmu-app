@@ -7,7 +7,7 @@ import { extname, join, relative, basename } from 'node:path';
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
 import { extractText, getDocumentProxy } from 'unpdf';
-import type { CourseDoc, GapDoc, SourceDoc, SourceRole } from '../shared/course.ts';
+import type { CourseDoc, FileCategory, GapDoc, SourceDoc, SourceRole } from '../shared/course.ts';
 import { courseDir } from './store.ts';
 import { sha256, uid, words } from './util.ts';
 
@@ -101,8 +101,11 @@ export async function scanSources(doc: CourseDoc, onFile?: (name: string) => voi
       const buf = readFileSync(file);
       const base = basename(file, ext);
       const title = GENERIC.test(base) && folderLabel(rel) ? `${folderLabel(rel)}: ${base}` : base;
-      const s: SourceDoc = { id: `S${String(sources.length + 1).padStart(2, '0')}`, title, role: roleFor(rel, ext), kind: 'file', status: 'ready', relPath: rel, root, ext, bytes: buf.length, sha256: sha256(buf) };
-      if (ANSWER_KEY.test(base)) s.lecturerOnly = true;
+      // the lecturer's own category wins over the guess from the folder and file name
+      const hint = root === doc.uploadRoot ? doc.roleHints?.[rel.replace(/\\/g, '/')] : undefined;
+      const s: SourceDoc = { id: `S${String(sources.length + 1).padStart(2, '0')}`, title, role: hint ? (hint === 'answer_key' ? 'notes' : hint) : roleFor(rel, ext), kind: 'file', status: 'ready', relPath: rel, root, ext, bytes: buf.length, sha256: sha256(buf) };
+      if (hint === 'answer_key' || (!hint && ANSWER_KEY.test(base))) s.lecturerOnly = true;
+      if (hint) s.roleSet = true;
       if (IMAGE_EXT.has(ext)) { sources.push(s); continue; }
       let text = '';
       try { const r = await readText(file, ext); text = r.text; s.pages = r.pages; }
@@ -116,7 +119,7 @@ export async function scanSources(doc: CourseDoc, onFile?: (name: string) => voi
       if (text) writeFileSync(sourceTextPath(doc, s.id), text);
       const links = ext === '.md' ? linksIn(text, s.role) : [];
       // A file that is mostly a list of web links is an index, not a book: it is never quoted or cited.
-      if (links.length >= 3 && (s.words ?? 0) / links.length < 60) s.role = 'index';
+      if (links.length >= 3 && (s.words ?? 0) / links.length < 60 && !hint) s.role = 'index';
       if (s.lecturerOnly) gaps.push({ id: uid(4), severity: 'check', title: `Lecturer only: ${s.title}`, detail: 'This looks like an answer key or solution. It is never quoted to students and stays out of the student package.', status: 'open' });
       sources.push(s);
       for (const l of links) {
@@ -126,12 +129,31 @@ export async function scanSources(doc: CourseDoc, onFile?: (name: string) => voi
       }
     }
   }
-  if (!sources.some((s) => s.role === 'curriculum' && s.status === 'ready')) {
-    gaps.unshift({ id: uid(4), severity: 'must', title: 'No curriculum document found', detail: 'Add the module document or syllabus (Word or PDF). The course design is drafted mainly from it.', status: 'open' });
-  }
-  if (!sources.some((s) => (s.role === 'book' || s.role === 'article') && s.status === 'ready')) {
-    gaps.push({ id: uid(4), severity: 'important', title: 'No book or article files', detail: 'Only the curriculum document and notes can be quoted. Readings will rely on the curriculum document.', status: 'open' });
-  }
   doc.sources = sources;
   doc.gaps = gaps;
+  roleGaps(doc);
+}
+
+const NO_CURRICULUM = 'No curriculum document found';
+const NO_BOOKS = 'No book or article files';
+/** The two issues that depend on the categories; recomputed when the lecturer changes a category. */
+export function roleGaps(doc: CourseDoc) {
+  doc.gaps = doc.gaps.filter((g) => g.title !== NO_CURRICULUM && g.title !== NO_BOOKS);
+  if (!doc.sources.some((s) => s.role === 'curriculum' && s.status === 'ready')) {
+    doc.gaps.unshift({ id: uid(4), severity: 'must', title: NO_CURRICULUM, detail: 'Mark the module document, syllabus or RPS as “Curriculum document” (click the file), or add it. The course design is drafted mainly from it.', status: 'open' });
+  }
+  if (!doc.sources.some((s) => (s.role === 'book' || s.role === 'article') && s.status === 'ready')) {
+    doc.gaps.push({ id: uid(4), severity: 'important', title: NO_BOOKS, detail: 'Only the curriculum document can be quoted. Readings will rely on it. Mark books and articles as such, or add them.', status: 'open' });
+  }
+}
+
+/** The lecturer sets a file's category: it is used from now on and kept when the files are read again. */
+export function setCategory(doc: CourseDoc, id: string, cat: FileCategory) {
+  const s = doc.sources.find((x) => x.id === id && x.kind === 'file'); if (!s) throw new Error('Unknown file.');
+  s.role = cat === 'answer_key' ? 'notes' : cat; s.lecturerOnly = cat === 'answer_key' || undefined; s.roleSet = true;
+  if (s.relPath && s.root === doc.uploadRoot) doc.roleHints = { ...(doc.roleHints ?? {}), [s.relPath.replace(/\\/g, '/')]: cat };
+  doc.gaps = doc.gaps.filter((g) => !(g.title.startsWith('Lecturer only:') && g.title.endsWith(s.title)));
+  if (s.lecturerOnly) doc.gaps.push({ id: uid(4), severity: 'check', title: `Lecturer only: ${s.title}`, detail: 'Marked as an answer key. It is never quoted to students and stays out of the student package.', status: 'open' });
+  roleGaps(doc);
+  return s;
 }

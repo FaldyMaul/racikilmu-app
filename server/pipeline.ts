@@ -87,8 +87,9 @@ interface DesignJson {
   rules: { week: number; text: string }[];
 }
 
-export async function generateDesign(doc: CourseDoc, ctl: JobCtl) {
+export async function generateDesign(doc: CourseDoc, ctl: JobCtl, opts: { count?: number; parts?: number; notes?: string } = {}) {
   ctl.step(0);
+  const areas = opts.count ? `exactly ${opts.count} areas` : '4-6 areas'; const parts = opts.parts ?? 3;
   const prompt = `Draft the course blueprint for "${doc.title}" (${doc.sks} credits, ${doc.weeksCount} weeks). Learners: ${doc.audience || 'undergraduate students'}.
 
 Return JSON:
@@ -96,26 +97,30 @@ Return JSON:
  "clo": [{"bloom": "Understand", "text": "course learning outcome"}],              // 3-5 items
  "cpmk": [{"bloom": "Apply", "text": "subject-level outcome", "passing": "how a student passes it", "weeks": [1,2], "competencies": ["C1"]}],  // 3-5 items
  "competencies": [{"title": "max 3 words", "weight": 20, "description": "one sentence",
-    "subs": [{"title": "short", "weight": 7, "bloom": "Apply", "indicator": "what the student can show", "struggling": "what a struggling student does"}]}],  // 4-6 areas, 3 parts each; area weights add to 100, part weights add to their area weight
+    "subs": [{"title": "short", "weight": 7, "bloom": "Apply", "indicator": "what the student can show", "struggling": "what a struggling student does"}]}],  // ${areas}, ${parts} parts each; area weights add to 100, part weights add to their area weight
  "phases": [{"name": "phase name", "weeks": [1,2,3], "focus": "one sentence"}],    // week 8 is the final assessment phase
  "choices": [{"topic": "short topic", "curriculum": "what the curriculum document says", "standard": "what the standard plan says"}],  // only real disagreements on assessment weights, video format or week 8
  "rules": [{"week": 1, "text": "a fact from the sources that later materials must state correctly"}]}   // 4-8 items
 Competency ids in "cpmk.competencies" are C1, C2, … in the order of the "competencies" list. If the curriculum document already defines outcomes or competency areas, keep them close to the document.
 
 ${STANDARD_PLAN}
-
+${opts.count ? `
+The lecturer asked for exactly ${opts.count} competency areas with ${parts} parts each.` : ''}${opts.notes ? `
+THE LECTURER'S NOTES FOR THIS DRAFT (follow them where the sources allow):
+${cut(opts.notes, 1500)}
+` : ''}
 SOURCES — curriculum document:
 ${curriculumText(doc)}
 
 SOURCES — other files (short excerpts):
 ${cut(otherSourcesBrief(doc), 12_000)}`;
   const j = await llmJson<DesignJson>(doc, { system: system(doc, 'the course designer (Arsitek)'), prompt, maxTokens: 9000, temperature: 0.3 },
-    (v) => (!Array.isArray(v?.competencies) || v.competencies.length < 3 ? 'need 4-6 competencies with subs' : !Array.isArray(v?.clo) ? 'clo missing' : null));
+    (v) => (!Array.isArray(v?.competencies) || v.competencies.length < (opts.count ?? 3) ? `need ${opts.count ? `exactly ${opts.count}` : '4-6'} competencies with subs` : opts.count && v.competencies.length !== opts.count ? `need exactly ${opts.count} competencies, not ${v.competencies.length}` : !Array.isArray(v?.clo) ? 'clo missing' : null));
   ctl.step(1);
   const notes: string[] = [];
-  const comps: Competency[] = j.competencies.slice(0, 6).map((c, i) => ({
+  const comps: Competency[] = j.competencies.slice(0, opts.count ?? 6).map((c, i) => ({
     id: `C${i + 1}`, title: c.title, weight: Number(c.weight) || 0, description: c.description,
-    subs: (c.subs ?? []).slice(0, 4).map((s, k) => ({ id: `C${i + 1}.${k + 1}`, title: s.title, weight: Number(s.weight) || 0, bloom: asBloom(s.bloom), indicator: s.indicator ?? '', struggling: s.struggling ?? '' })),
+    subs: (c.subs ?? []).slice(0, Math.max(4, parts)).map((s, k) => ({ id: `C${i + 1}.${k + 1}`, title: s.title, weight: Number(s.weight) || 0, bloom: asBloom(s.bloom), indicator: s.indicator ?? '', struggling: s.struggling ?? '' })),
   }));
   const total = comps.reduce((s, c) => s + c.weight, 0);
   if (Math.abs(total - 100) > 0.01) {
@@ -200,7 +205,11 @@ function tooUniform(sk: SkeletonJson, weeksCount: number, parts: number, videosP
 }
 const score = (sk: SkeletonJson) => new Set(sk.weeks.map((w) => [...(w.items ?? [])].sort().join())).size;
 
-export async function generateOutline(doc: CourseDoc, ctl: JobCtl) {
+export async function generateOutline(doc: CourseDoc, ctl: JobCtl, notes?: string) {
+  const lecturerNotes = notes ? `
+
+THE LECTURER'S NOTES AND TIPS FOR THIS PLAN (follow them where the sources and the rules allow):
+${cut(notes, 1500)}` : '';
   if (!doc.design) throw new Error('Draft the course blueprint first (step 2).');
   const d = doc.design;
   const subIds = d.competencies.flatMap((c) => c.subs.map((s) => s.id));
@@ -232,7 +241,7 @@ ${cpmkText}
 PHASES: ${d.phases.map((p) => `${p.name}: weeks ${p.weeks.join(', ')}`).join('; ')}
 
 LECTURER CHOICES:
-${choiceText}
+${choiceText}${lecturerNotes}
 
 SOURCES — curriculum document:
 ${curriculumText(doc, 50_000)}`,
@@ -278,7 +287,7 @@ Use 4 to 8 items, at most one of each kind except videos, and at least one item 
 "mixWhy": one or two plain sentences for the lecturer: why this week has this mix (what students struggle with, what they practise).
 For each item return: type, why (one short sentence: what this item does for students this week), title (student language), minutes, bloom (Remember/Understand/Apply/Analyze/Evaluate/Create), cpmk (one of ${d.cpmk.map((c) => c.id).join(', ')}), mainCompetency (one part id of this week), alsoCompetencies (0-2 part ids), outcomes (2-4 measurable outcomes in the student language, starting with a verb that matches the bloom level), description (3-5 sentences: what this item must cover and which example or case to use), sources (ids from this list that support it: ${readyIds.join(', ')}).
 Videos take 30-40 minutes including notes; the quiz 25 minutes; the reading 150-200 minutes; the guided activity 120-240 minutes; poll 15; forum 60-90. Titles never start with "Video A" or "Video B".
-Return JSON: {"mixWhy": "...", "items": [ … ]}
+Return JSON: {"mixWhy": "...", "items": [ … ]}${lecturerNotes}
 
 SOURCES list:
 ${sourceList(doc)}
@@ -412,7 +421,7 @@ const FORMAT: Partial<Record<ItemType, string>> = {
   embedded_interactive_app: 'A guide for using the existing interactive app: what it shows, 4 to 6 steps to try, what to notice, and 3 questions to answer after using it.',
 };
 
-export async function generateWeekContent(doc: CourseDoc, week: number, ctl: JobCtl, instruction?: string) {
+export async function generateWeekContent(doc: CourseDoc, week: number, ctl: JobCtl, instruction?: string, tips?: string) {
   const w = doc.outline?.weeks.find((x) => x.week === week);
   if (!w) throw new Error('This week is not in the outline.');
   const cw: ContentWeek = doc.content[week] ?? { state: 'GENERATING', items: {} };
@@ -423,7 +432,7 @@ export async function generateWeekContent(doc: CourseDoc, week: number, ctl: Job
   ctl.step(1);
   let n = 0;
   await mapLimit(items, 3, async (it) => {
-    cw.items[it.key] = await writeItem(doc, w, it, section, instruction);
+    cw.items[it.key] = await writeItem(doc, w, it, section, instruction, tips);
     n += 1; ctl.note(`Writing the items (${n} of ${items.length})`);
   });
   ctl.step(2);
@@ -447,7 +456,7 @@ export async function rewriteItem(doc: CourseDoc, week: number, key: string, ctl
   cw.state = 'IN_REVIEW';
 }
 
-async function writeItem(doc: CourseDoc, w: Week, it: Item, section: string, instruction?: string) {
+async function writeItem(doc: CourseDoc, w: Week, it: Item, section: string, instruction?: string, tips?: string) {
   const before = instruction ? doc.content[w.week]?.items[it.key]?.markdown : undefined;
   const week = w.week;
   const srcs = it.sources.map((s) => doc.sources.find((x) => x.id === s)).filter((s) => s && citeable(s)) as CourseDoc['sources'];
@@ -465,7 +474,8 @@ What it must cover: ${it.description}
 Learning outcomes:
 ${it.outcomes.map((o, k) => `${k + 1}. ${o}`).join('\n')}
 Competency: ${competencyName(doc, it.mainCompetency)}. Bloom level: ${it.bloom}.
-${instruction ? `THE LECTURER ASKS FOR THIS CHANGE (follow it, but keep every fact supported by the sources): ${instruction}\n${before ? `Current version to revise (keep what already works):\n${cut(before, 7000)}\n` : ''}` : ''}
+${tips ? `THE LECTURER'S TIPS AND CONTEXT FOR THE MATERIALS (follow them, but keep every fact supported by the sources): ${cut(tips, 1500)}
+` : ''}${instruction ? `THE LECTURER ASKS FOR THIS CHANGE (follow it, but keep every fact supported by the sources): ${instruction}\n${before ? `Current version to revise (keep what already works):\n${cut(before, 7000)}\n` : ''}` : ''}
 ${(doc.design?.rules ?? []).filter((r) => r.week === week).map((r) => `Fact to get right (explain it in your own words; never copy this sentence, never write "Mahasiswa harus dapat"): ${r.text}`).join('\n')}
 
 SOURCES — curriculum document, parts about week ${week}:
@@ -607,7 +617,9 @@ export async function generateFinalBranch(doc: CourseDoc, b: FinalBranch) {
   const weeksText = (doc.outline?.weeks ?? []).filter((w) => !w.finalWeek).map((w) => `Week ${w.week}: ${w.title} — ${w.question}`).join('\n');
   const j = await llmJson<{ markdown: string; rubric: { criterion: string; weight: number; levels: string[] }[]; competencies: string[]; outcomes?: string[] }>(doc, {
     system: system(doc, 'the assessment designer (Asesor)'),
-    prompt: `Create the "${b.label}" part of the week ${doc.weeksCount} final assessment, worth ${b.points} of 100 points. It must use only what weeks 1-${doc.weeksCount - 1} taught (no new lessons).
+    prompt: `Create the "${b.label}" part of the week ${doc.weeksCount} final assessment, worth ${b.points} of 100 points. It must use only what weeks 1-${doc.weeksCount - 1} taught (no new lessons).${b.format ? `
+FORMAT chosen by the lecturer: ${b.format}. Build the task, the hand-in and the rubric for this format.` : ''}${b.notes ? `
+THE LECTURER'S NOTES (follow them): ${cut(b.notes, 1000)}` : ''}
 Return JSON: {"markdown": "the student brief in Markdown: purpose, the task, what to hand in, time and format, academic honesty, how it is marked", "rubric": [{"criterion": "...", "weight": 25, "levels": ["Excellent: …", "Good: …", "Adequate: …", "Needs work: …"]}], "competencies": ["C1", "C2"], "outcomes": ["2-3 measurable outcomes in the student language, each starting with a verb"]}
 Rubric weights add up to 100. "competencies" lists the competency area ids (${comps.map((c) => `${c.id} ${c.title}`).join('; ')}) this part really assesses.
 
@@ -631,6 +643,60 @@ export function syncFinalWeek(doc: CourseDoc) {
   const w = doc.outline?.weeks.find((x) => x.finalWeek);
   if (!w || !doc.design) return;
   w.items = finalWeek(doc, w.title, w.question, w.competencies).items;
+}
+
+/* ===================== a new item the lecturer added: what it could be ===================== */
+
+const LOOK_HINT: Partial<Record<ItemType, string>> = {
+  video_lecture: 'For "look": the shape of the video in 2-3 sentences: what it explains, which worked example or case it shows (motion graphics, 3D world, block world or whiteboard), and one chart or diagram it draws. No numbers that are not in the sources.',
+  guided_activity: 'For "look": the steps students follow and what they hand in (a template, a calculation, a short plan).',
+  discussion_forum: 'For "look": the prompt students answer and how they reply to each other.',
+  interactive_poll: 'For "look": the poll question and its 3-4 answer options.',
+  glossary: 'For "look": the 6-10 terms it should define.',
+  reading_material: 'For "look": the sections of the reading.',
+  embedded_interactive_app: 'For "look": what students do in the app.',
+};
+export async function suggestItem(doc: CourseDoc, weekN: number, key: string) {
+  const w = doc.outline?.weeks.find((x) => x.week === weekN); const it = w?.items.find((i) => i.key === key);
+  if (!w || !it) throw new Error('Unknown item.');
+  const parts = doc.design?.competencies.flatMap((c) => c.subs.map((s) => `${s.id} ${s.title} (${s.bloom})`)).join('; ') ?? '';
+  const j = await llmJson<{ title: string; description: string; outcomes: string[]; minutes: number; bloom: string; mainCompetency: string; alsoCompetencies: string[]; sources: string[]; why: string; look?: string }>(doc, {
+    system: system(doc, 'the course designer (Arsitek)'),
+    prompt: `The lecturer added a new ${it.type.replace(/_/g, ' ')} to week ${w.week} and wants a suggestion for what it should be.
+Week ${w.week}: "${w.title}". The week answers: ${w.question}
+Other items this week: ${w.items.filter((i) => i.key !== key).map((i) => `${i.type.replace(/_/g, ' ')} “${i.title}”`).join('; ') || 'none'}.
+Competency parts of this week: ${w.competencies.map((c) => `${c} ${competencyName(doc, c)}`).join('; ')}.
+All competency parts: ${parts}.
+${it.title && it.title !== 'New item' ? `The lecturer's working title: “${it.title}”.` : ''}${it.description ? ` The lecturer's note: ${cut(it.description, 600)}` : ''}${doc.aiNotes?.outline ? `\nThe lecturer's notes for the plan: ${cut(doc.aiNotes.outline, 800)}` : ''}
+The item must add something the other items of this week do not do. Write in ${doc.language === 'id-ID' ? 'Indonesian' : 'English'} (titles and outcomes in the student language).
+${LOOK_HINT[it.type] ?? ''}
+Return JSON: {"title": "max 10 words", "description": "what it must cover, 2-4 sentences", "outcomes": ["2-3 measurable outcomes starting with a verb"], "minutes": 30, "bloom": "Apply", "mainCompetency": "a part id from the list", "alsoCompetencies": ["0-2 part ids"], "sources": ["ids of the files below that fit"], "why": "what it does for students this week, one sentence", "look": "…"}
+
+SOURCES (ids):
+${sourceList(doc)}
+
+CURRICULUM DOCUMENT about week ${w.week}:
+${weekSection(doc, w.week, 6000)}`,
+    maxTokens: 1800, temperature: 0.4,
+  }, (v) => (typeof v?.title !== 'string' || typeof v?.description !== 'string' ? 'title and description are required' : null));
+  const subIds = new Set(doc.design?.competencies.flatMap((c) => c.subs.map((s) => s.id)) ?? []);
+  const srcIds = new Set(doc.sources.filter(citeable).map((s) => s.id));
+  const r = MINUTES[it.type] ?? [15, 120];
+  doc.outline!.itemSuggestions = {
+    ...(doc.outline!.itemSuggestions ?? {}),
+    [key]: {
+      title: cleanTitle(j.title).slice(0, 140), description: String(j.description).trim(), outcomes: (j.outcomes ?? []).filter((o) => typeof o === 'string' && o.trim()).slice(0, 4),
+      minutes: clamp(Math.round(Number(j.minutes) || r[0]), r[0], r[1]), bloom: asBloom(j.bloom),
+      mainCompetency: subIds.has(j.mainCompetency) ? j.mainCompetency : it.mainCompetency, alsoCompetencies: (j.alsoCompetencies ?? []).filter((x) => subIds.has(x) && x !== j.mainCompetency).slice(0, 2),
+      sources: (j.sources ?? []).filter((x) => srcIds.has(x)).slice(0, 4), why: String(j.why ?? '').trim(), look: j.look ? String(j.look).trim() : undefined, at: now(),
+    },
+  };
+}
+/** Use the suggestion: the item takes its title, text, outcomes, level, time, competencies and sources. */
+export function applyItemSuggestion(doc: CourseDoc, it: Item) {
+  const sg = doc.outline?.itemSuggestions?.[it.key]; if (!sg) throw new Error('There is no suggestion for this item.');
+  Object.assign(it, { title: sg.title, description: sg.look ? `${sg.description}\n\nHow it could look: ${sg.look}` : sg.description, outcomes: sg.outcomes, minutes: sg.minutes, bloom: sg.bloom, mainCompetency: sg.mainCompetency, alsoCompetencies: sg.alsoCompetencies, sources: sg.sources, why: sg.why || it.why });
+  delete doc.outline!.itemSuggestions![it.key];
 }
 
 /* ================================ assistant ================================ */
@@ -719,10 +785,19 @@ Current theme: ${JSON.stringify(st?.theme ?? { system: 'atelier', palette: 'navy
     const [, target = 'summary', id = ''] = scope.match(/^blueprint\/(\w+)\/?(.*)$/) ?? [];
     const part = designPart(doc, target, id);
     const d = doc.design;
-    if (d) context += `\nCourse blueprint. Competencies: ${d.competencies.map((c) => `${c.title} (${c.weight}%): ${c.subs.map((s) => s.title).join(', ')}`).join('; ')}.`;
+    if (d) context += `\nCourse blueprint. Competencies (${d.competencies.length}): ${d.competencies.map((c) => `[${c.id}] ${c.title} (${c.weight}%) — ${c.description}: ${c.subs.map((s) => `[${s.id}] ${s.title} (${s.bloom})`).join(', ')}`).join('; ')}.`;
     if (part) {
       context += `\nSelected: ${part.label}: ${JSON.stringify(part.fields)}`;
       canSuggest = `You may suggest ONE change to the selected part: field one of ${Object.keys(part.fields).map((f) => `"${f}"`).join(', ')} with the full new text.`;
+    }
+    if (d && (target === 'summary' || target === 'competency')) {
+      canSuggest = `${canSuggest || 'You may suggest ONE change.'}
+Or field "competencies" when the lecturer asks to add, remove, merge or split competencies, or for a different number of them (for example "make 6 competencies"): the value is a JSON list as text of ALL competencies after the change, in order: [{"id": "C1" for a competency that stays (omit "id" for a new one), "title": "max 3 words", "weight": 20, "description": "one sentence", "subs": [{"id": "C1.1" for a part that stays (omit for a new one), "title": "short", "bloom": "Apply", "indicator": "what a student shows", "struggling": "what a struggling student does"}]}]. Weights add up to 100; give every competency 2 to 4 parts; keep what the lecturer did not ask to change.`;
+    }
+    if (d && target === 'competency' && part) {
+      const c = d.competencies.find((x) => x.id === id);
+      if (c?.renamedFrom) context += `\nThe lecturer renamed this competency from “${c.renamedFrom}”; its parts may still describe the old meaning.`;
+      canSuggest += `\nOr field "parts" when the lecturer asks to change, replace or regenerate the parts of this competency (for example after renaming it): the value is a JSON list as text of all its parts after the change: [{"title": "short", "bloom": "Apply", "indicator": "what a student shows", "struggling": "what a struggling student does"}].`;
     }
   } else if (scope === 'final') {
     context += `\nFinal assessment (${doc.profile.finalPct} points): ${doc.final.branches.map((b) => `${b.label} ${b.selected ? `${b.points} pts, ${b.state}` : 'switched off'}${b.outcomes?.length ? `; outcomes: ${b.outcomes.join(' / ')}` : ''}`).join('; ')}`;

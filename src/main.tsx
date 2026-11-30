@@ -13,6 +13,7 @@ import './styles/app.css';
 import './styles/editor.css';
 import './styles/round4.css';
 import './styles/round6.css';
+import './styles/round7.css';
 import { App } from './App';
 
 // `?static` skips entrance animations (screenshots, print, review recordings).

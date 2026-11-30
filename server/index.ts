@@ -10,9 +10,9 @@ import type { CourseDoc, CustomVoice, FinalKind, Item, ItemType, Week, Presenter
 import { journey, nextStep, STEPS } from '../shared/journey.ts';
 import { createDoc, deleteDoc, estimateSec, filesDir, fileUrl, getDoc, isRunning, listDocs, loadDocs, runJob, save, courseDir } from './store.ts';
 import { bucketOn, durable, fetchIfMissing, flush, mediaReady, restore, status as storageStatus } from './storage.ts';
-import { scanSources } from './admission.ts';
-import { assistantReply, designPart, findItem, isContentItem, fitBudget, generateDesign, generateFinalBranch, generateOutline, generateQuiz, generateWeekContent, contentChecks, outlineChecks, outlineHash, quizChecks, rewriteItem, syncFinalWeek, FINAL_DEFAULTS } from './pipeline.ts';
-import { citeable } from '../shared/course.ts';
+import { scanSources, setCategory } from './admission.ts';
+import { applyItemSuggestion, suggestItem, assistantReply, designPart, findItem, isContentItem, fitBudget, generateDesign, generateFinalBranch, generateOutline, generateQuiz, generateWeekContent, contentChecks, outlineChecks, outlineHash, quizChecks, rewriteItem, syncFinalWeek, FINAL_DEFAULTS } from './pipeline.ts';
+import { FILE_CATEGORIES, citeable, type FileCategory } from '../shared/course.ts';
 import { DEFAULT_THEME } from '../shared/themes.ts';
 import { planFromSetup, planVideo } from './video.ts';
 import { applyDesign, assemble, designSlides, ensureVideos, prepareVideoDocs, invalidateRender, makeStoryboard, makeVisuals, makeVoice, recommendAvatars, resetFrom, storyboardChecks, styleOf, writeHtml } from './video.ts';
@@ -23,8 +23,9 @@ import { extractFrameworks, importPacks } from './frameworks.ts';
 import { makeCaseSim } from './video.ts';
 import { DESIGN_SYSTEMS_IDS, PALETTE_IDS } from './theme_ids.ts';
 import { buildExports } from './export.ts';
+import { addCompetency, addPart, normaliseWeights, removeCompetency, removePart, setCompetencies, suggestParts, useParts } from './blueprint.ts';
 import { APP_DIR, ENV, SETTINGS, now, uid } from './util.ts';
-import { LOCAL_FOLDERS, MAX_FILE_MB, MAX_UPLOAD_MB, UploadError, adoptUpload, newUpload, receiveFile, referencesDir, removeReference } from './uploads.ts';
+import { LOCAL_FOLDERS, MAX_FILE_MB, MAX_UPLOAD_MB, UploadError, adoptUpload, newUpload, receiveFile, referencesDir, removeReference, safeRel } from './uploads.ts';
 
 class HttpError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
 const bad = (msg: string) => new HttpError(400, msg);
@@ -60,6 +61,15 @@ function editOutline(doc: CourseDoc, text: string, itemKey: string | undefined, 
   fn();
   if (o.approved) { o.changes.push({ id: uid(4), at: now(), text, itemKey }); o.draft += 1; }
   save(doc);
+}
+
+const clampInt = (v: unknown, lo: number, hi: number) => Math.max(lo, Math.min(hi, Math.round(Number(v) || lo)));
+/** The lecturer's optional notes for one AI step: kept on the course (so they show again next time) and passed to the prompt. */
+function notesOf(doc: CourseDoc, step: string, raw: unknown): string | undefined {
+  if (raw === undefined) return doc.aiNotes?.[step] || undefined;
+  const t = String(raw ?? '').trim().slice(0, 1500);
+  doc.aiNotes = { ...(doc.aiNotes ?? {}), [step]: t };
+  return t || undefined;
 }
 
 const summary = (d: CourseDoc) => {
@@ -144,10 +154,30 @@ on('PUT', '/api/uploads/:id/file', async (p, req) => {
   const rel = new URL(req.url ?? '/', 'http://x').searchParams.get('path') ?? '';
   try { return await receiveFile(p.id, rel, req); } catch (e) { if (e instanceof UploadError) throw bad(e.message); throw e; }
 });
+/** The categories the lecturer chose in the upload list: { "folder/file.pdf": "book" } (paths as stored on the server, with "/"). */
+function takeRoles(raw: unknown): Record<string, FileCategory> {
+  const out: Record<string, FileCategory> = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>).slice(0, 2000)) {
+    if (typeof v !== 'string' || !FILE_CATEGORIES.includes(v as FileCategory) || k.length > 500) continue;
+    try { out[safeRel(k).split(/[\\/]/).join('/')] = v as FileCategory; } catch { /* not a file name */ }
+  }
+  return out;
+}
+/** Change the category of one file (what the AI does with it). The reference list must be approved again. */
+on('PATCH', '/api/courses/:id/sources/:sid', async (p, req) => {
+  const doc = course(p.id); const b = await body(req); busy(doc, 'scan');
+  const cat = String(b.category ?? '') as FileCategory;
+  if (!FILE_CATEGORIES.includes(cat)) throw bad('Choose one of the categories.');
+  try { setCategory(doc, p.sid, cat); } catch (e) { throw bad((e as Error).message); }
+  doc.decisions = doc.decisions.filter((d) => d.gate !== 'sources');
+  save(doc); return doc;
+});
 /** Add uploaded files to a course (they join its own "Uploaded files" folder), then read everything again. */
 on('POST', '/api/courses/:id/references', async (p, req) => {
   const doc = course(p.id); const b = await body(req); busy(doc, 'scan');
   const dest = referencesDir(doc.id);
+  doc.roleHints = { ...(doc.roleHints ?? {}), ...takeRoles(b.roles) };
   let n = 0; try { n = adoptUpload(String(b.upload ?? ''), dest); } catch (e) { if (e instanceof UploadError) throw bad(e.message); throw e; }
   if (!doc.roots.includes(dest)) doc.roots.push(dest);
   doc.uploadRoot = dest;
@@ -182,7 +212,7 @@ on('POST', '/api/courses', async (_, req) => {
     roots.unshift(dest);
   }
   const doc: CourseDoc = {
-    id, uploadRoot: upload ? roots[0] : undefined, title: String(b.title).trim(), code: String(b.code ?? '').trim(), sks: Number(b.sks) || 3, weeksCount: Math.max(4, Math.min(16, Number(b.weeks) || 8)),
+    id, uploadRoot: upload ? roots[0] : undefined, roleHints: upload ? takeRoles(b.roles) : undefined, title: String(b.title).trim(), code: String(b.code ?? '').trim(), sks: Number(b.sks) || 3, weeksCount: Math.max(4, Math.min(16, Number(b.weeks) || 8)),
     language: b.language === 'en-US' ? 'en-US' : 'id-ID', audience: String(b.audience ?? ''), createdAt: now(), updatedAt: now(),
     profile: { videosPerWeek: Math.max(1, Math.min(3, Number(b.videosPerWeek) || 2)), minMinutes: Number(b.minMinutes) || 3, maxMinutes: Number(b.maxMinutes) || 7, voiceLanguage: 'en-US', subtitleLanguage: b.subtitleLanguage === 'en-US' ? 'en-US' : 'id-ID', presenter: false, weeklyQuizPct: Number(b.weeklyQuizPct) || 70, finalPct: 100 - (Number(b.weeklyQuizPct) || 70), voiceId: SETTINGS.defaultVoiceId },
     roots, sources: [], gaps: [], content: {}, videos: [], quizzes: {}, final: { branches: [] }, decisions: [], jobs: [], assistant: [],
@@ -218,12 +248,22 @@ on('POST', '/api/courses/:id/sources/approve', async (p) => {
 });
 
 /* step 2 */
-on('POST', '/api/courses/:id/design/generate', async (p) => {
-  const doc = course(p.id); busy(doc, 'design');
+on('POST', '/api/courses/:id/design/generate', async (p, req) => {
+  const doc = course(p.id); busy(doc, 'design'); const b = await body(req).catch(() => ({}));
   if (!doc.decisions.some((d) => d.gate === 'sources')) throw bad('Approve your references first (step 1).');
-  runJob(doc, { kind: 'design', label: 'Drafting the course blueprint', steps: ['Read your curriculum document', 'Check the competency weights'] }, (ctl) => generateDesign(doc, ctl));
+  const opts = { count: b?.count ? clampInt(b.count, 2, 10) : undefined, parts: b?.parts ? clampInt(b.parts, 2, 6) : undefined, notes: notesOf(doc, 'design', b?.notes) };
+  runJob(doc, { kind: 'design', label: 'Drafting the course blueprint', steps: ['Read your curriculum document', 'Check the competency weights'] }, (ctl) => generateDesign(doc, ctl, opts));
   return doc;
 });
+const ITEM_TYPE_IDS: ItemType[] = ['reading_material', 'glossary', 'video_lecture', 'interactive_quiz', 'guided_activity', 'interactive_poll', 'discussion_forum', 'embedded_interactive_app'];
+/** A video item's key gives its video id ("3.2B" is video V3B): the next letter that no video of the week uses yet. */
+function videoKey(doc: CourseDoc, w: Week) {
+  for (let i = 0; i < 26; i++) {
+    const L = String.fromCharCode(65 + i); const key = `${w.week}.2${L}`;
+    if (!doc.videos.some((v) => v.id === `V${w.week}${L}`) && !doc.outline?.weeks.some((x) => x.items.some((it) => it.key === key))) return key;
+  }
+  return `${w.week}.2${uid(2)}`;
+}
 /** One week's plan change (title, question, remove, add, edit items). The reading and the quiz always stay. */
 function applyWeekPlan(doc: CourseDoc, w: Week, pl: { title?: string; question?: string; remove?: string[]; add?: { type: string; title?: string; description?: string; why?: string }[]; edit?: { key: string; title?: string; description?: string }[] }) {
   const OK_TYPES = ['reading_material', 'glossary', 'video_lecture', 'guided_activity', 'interactive_poll', 'discussion_forum'];
@@ -237,7 +277,7 @@ function applyWeekPlan(doc: CourseDoc, w: Week, pl: { title?: string; question?:
     const videos = w.items.filter((i) => i.type === 'video_lecture').length;
     if (a.type === 'video_lecture' && videos >= doc.profile.videosPerWeek) continue;
     if (a.type !== 'video_lecture' && w.items.some((i) => i.type === a.type)) continue;
-    const key = a.type === 'video_lecture' ? `${w.week}.2${String.fromCharCode(65 + videos)}` : `${w.week}.${w.items.length + 1}x${uid(2)}`;
+    const key = a.type === 'video_lecture' ? videoKey(doc, w) : `${w.week}.${w.items.length + 1}x${uid(2)}`;
     w.items.push({ key, type: a.type as ItemType, title: String(a.title ?? 'New item'), minutes: 30, points: 0, bloom: 'Understand', cpmk: doc.design?.cpmk[0]?.id ?? '', mainCompetency: w.competencies[0] ?? '', alsoCompetencies: [], outcomes: [], description: String(a.description ?? ''), why: a.why ? String(a.why) : undefined, sources: [] });
   }
   fitBudget(w.items, w.budget);
@@ -275,7 +315,7 @@ function writePlan(doc: CourseDoc, weeks: number[] | null, includeWritten: boole
 }
 
 /** Write (or rewrite) several weeks one after another, in one run the lecturer can follow. */
-function startWriteWeeks(doc: CourseDoc, weeks: number[], instruction: string | undefined, includeWritten: boolean) {
+function startWriteWeeks(doc: CourseDoc, weeks: number[], instruction: string | undefined, includeWritten: boolean, tips?: string) {
   requireApprovedOutline(doc);
   if (doc.jobs.some((j) => j.state === 'running' && j.kind.startsWith('content'))) throw bad('Materials are being written right now. Wait until that has finished.');
   const plan = writePlan(doc, weeks, includeWritten);
@@ -288,7 +328,7 @@ function startWriteWeeks(doc: CourseDoc, weeks: number[], instruction: string | 
       ctl.step(i);
       doc.content[n].queued = false;
       const sub = { step: () => undefined, note: (l: string) => ctl.note(`Week ${n}: ${l.charAt(0).toLowerCase()}${l.slice(1)}`) };
-      try { sub.note('Writing the items (0 of 1)'); await generateWeekContent(doc, n, sub, instruction); }
+      try { sub.note('Writing the items (0 of 1)'); await generateWeekContent(doc, n, sub, instruction, tips); }
       catch (e) { doc.content[n].state = 'FAILED'; doc.content[n].error = (e as Error).message; failed.push(`week ${n}`); }
       save(doc);
     }
@@ -308,7 +348,7 @@ on('GET', '/api/courses/:id/content/write-all', async (p, req) => {
 });
 on('POST', '/api/courses/:id/content/write-all', async (p, req) => {
   const doc = course(p.id); const b = await body(req);
-  startWriteWeeks(doc, Array.isArray(b.weeks) ? b.weeks.map(Number) : (doc.outline?.weeks ?? []).map((w) => w.week), b.instruction ? String(b.instruction).slice(0, 600) : undefined, b.rewrite === true);
+  startWriteWeeks(doc, Array.isArray(b.weeks) ? b.weeks.map(Number) : (doc.outline?.weeks ?? []).map((w) => w.week), b.instruction ? String(b.instruction).slice(0, 600) : undefined, b.rewrite === true, notesOf(doc, 'content', b.tips));
   return doc;
 });
 
@@ -318,7 +358,17 @@ function applyDesignEdit(doc: CourseDoc, target: string, id: string, field: stri
   const text = String(value ?? '').trim();
   const num = (v: unknown) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
   if (target === 'summary') { d.summary = text; }
-  else if (target === 'competency') { const c = d.competencies.find((x) => x.id === id); if (!c) throw bad('Unknown competency.'); if (field === 'weight') c.weight = num(value); else if (field === 'title' || field === 'description') { if (!text) throw bad('This text cannot be empty.'); c[field] = text; } else throw bad('Unknown field.'); }
+  else if (target === 'competency') {
+    const c = d.competencies.find((x) => x.id === id); if (!c) throw bad('Unknown competency.');
+    if (field === 'weight') c.weight = num(value);
+    else if (field === 'title' || field === 'description') {
+      if (!text) throw bad('This text cannot be empty.');
+      // a new name or meaning: its parts may still describe the old one, so the page offers new parts
+      if (c[field] !== text && field === 'title') c.renamedFrom = c.renamedFrom ?? c.title;
+      if (c[field] !== text && field === 'description' && !c.renamedFrom) c.renamedFrom = c.title;
+      c[field] = text;
+    } else throw bad('Unknown field.');
+  }
   else if (target === 'sub') { const s = d.competencies.flatMap((c) => c.subs).find((x) => x.id === id); if (!s) throw bad('Unknown competency part.'); if (field === 'weight') s.weight = num(value); else if (field === 'bloom') s.bloom = String(value) as typeof s.bloom; else if (field === 'title' || field === 'indicator' || field === 'struggling') { if (!text && field !== 'struggling') throw bad('This text cannot be empty.'); s[field] = text; } else throw bad('Unknown field.'); }
   else if (target === 'clo') { const c = d.clo.find((x) => x.id === id); if (!c || field !== 'text' || !text) throw bad('Unknown outcome or empty text.'); c.text = text; }
   else if (target === 'cpmk') { const c = d.cpmk.find((x) => x.id === id); if (!c || !['text', 'passing'].includes(field)) throw bad('Unknown outcome.'); (c as unknown as Record<string, string>)[field] = text; }
@@ -331,6 +381,33 @@ on('PATCH', '/api/courses/:id/design', async (p, req) => {
   applyDesignEdit(doc, String(b.target ?? ''), String(b.id ?? ''), String(b.field ?? ''), b.value);
   save(doc); return doc;
 });
+/* the shape of the blueprint: competencies and parts added or removed, weights evened out, new parts after a rename */
+function designShape(doc: CourseDoc, text: string, fn: () => void) {
+  if (!doc.design) throw bad('There is no blueprint yet.');
+  try { fn(); } catch (e) { throw bad((e as Error).message); }
+  if (doc.outline?.approved) doc.outline.changes.push({ id: uid(4), at: now(), text });
+  save(doc); return doc;
+}
+on('POST', '/api/courses/:id/design/competency', async (p) => { const doc = course(p.id); return designShape(doc, 'Added a competency to the blueprint', () => addCompetency(doc)); });
+on('DELETE', '/api/courses/:id/design/competency/:cid', async (p) => { const doc = course(p.id); const t = doc.design?.competencies.find((c) => c.id === p.cid)?.title ?? p.cid; return designShape(doc, `Removed the competency “${t}”`, () => removeCompetency(doc, p.cid)); });
+on('POST', '/api/courses/:id/design/competency/:cid/part', async (p) => { const doc = course(p.id); return designShape(doc, 'Added a competency part', () => addPart(doc, p.cid)); });
+on('DELETE', '/api/courses/:id/design/part/:sid', async (p) => { const doc = course(p.id); return designShape(doc, 'Removed a competency part', () => removePart(doc, p.sid)); });
+on('POST', '/api/courses/:id/design/balance', async (p) => { const doc = course(p.id); return designShape(doc, 'Evened out the competency weights', () => normaliseWeights(doc.design!.competencies, true)); });
+on('POST', '/api/courses/:id/design/competency/:cid/suggest-parts', async (p) => {
+  const doc = course(p.id); if (!doc.design) throw bad('There is no blueprint yet.');
+  try { await suggestParts(doc, p.cid); } catch (e) { throw bad((e as Error).message); }
+  save(doc); return doc;
+});
+on('POST', '/api/courses/:id/design/competency/:cid/use-parts', async (p) => {
+  const doc = course(p.id); const c = doc.design?.competencies.find((x) => x.id === p.cid);
+  if (!c?.partsSuggestion) throw bad('There are no suggested parts to use.');
+  const parts = c.partsSuggestion.parts;
+  return designShape(doc, `New parts for the competency “${c.title}”`, () => useParts(doc, p.cid, parts));
+});
+on('POST', '/api/courses/:id/design/competency/:cid/parts-ok', async (p) => {
+  const doc = course(p.id); const c = doc.design?.competencies.find((x) => x.id === p.cid); if (!c) throw bad('Unknown competency.');
+  c.renamedFrom = undefined; c.partsSuggestion = undefined; save(doc); return doc;
+});
 on('POST', '/api/courses/:id/design/choice', async (p, req) => {
   const doc = course(p.id); const b = await body(req);
   const c = doc.design?.choices.find((x) => x.id === b.choiceId); if (!c) throw bad('Unknown choice.');
@@ -339,11 +416,12 @@ on('POST', '/api/courses/:id/design/choice', async (p, req) => {
 });
 
 /* step 3 */
-on('POST', '/api/courses/:id/outline/generate', async (p) => {
-  const doc = course(p.id); busy(doc, 'outline');
+on('POST', '/api/courses/:id/outline/generate', async (p, req) => {
+  const doc = course(p.id); busy(doc, 'outline'); const b = await body(req);
+  const notes = notesOf(doc, 'outline', b.notes);
   if (!doc.design) throw bad('Draft the blueprint first (step 2).');
   if (doc.design.choices.some((c) => !c.decided)) throw bad('Answer the open choices in step 2 first.');
-  runJob(doc, { kind: 'outline', label: 'Planning the weeks', steps: ['Plan the topic of each week', 'Plan the items of each week', 'Add the final assessment week'] }, async (ctl) => { await generateOutline(doc, ctl); ensureVideos(doc); });
+  runJob(doc, { kind: 'outline', label: 'Planning the weeks', steps: ['Plan the topic of each week', 'Plan the items of each week', 'Add the final assessment week'] }, async (ctl) => { await generateOutline(doc, ctl, notes); ensureVideos(doc); });
   return doc;
 });
 on('POST', '/api/courses/:id/outline/move', async (p, req) => {
@@ -368,13 +446,35 @@ on('PATCH', '/api/courses/:id/outline/item/:key', async (p, req) => {
 on('POST', '/api/courses/:id/outline/item', async (p, req) => {
   const doc = course(p.id); const b = await body(req);
   const w = week(doc, String(b.week));
+  if (w.finalWeek) throw bad('The last week holds only the final assessment. Choose its parts with “Final assessment parts” in that week.');
   const type = b.type as ItemType;
-  const key = `${w.week}.${w.items.length + 1}x${uid(2)}`;
+  if (!ITEM_TYPE_IDS.includes(type)) throw bad('Unknown kind of item.');
+  const key = type === 'video_lecture' ? videoKey(doc, w) : `${w.week}.${w.items.length + 1}x${uid(2)}`;
+  const label = type === 'video_lecture' ? 'New video' : 'New item';
   editOutline(doc, `Added a new item to week ${w.week}`, key, () => {
-    w.items.push({ key, type, title: 'New item', minutes: 30, points: 0, bloom: 'Understand', cpmk: doc.design?.cpmk[0]?.id ?? '', mainCompetency: w.competencies[0] ?? '', alsoCompetencies: [], outcomes: [], description: '', sources: [] });
+    w.items.push({ key, type, title: String(b.title ?? '').trim().slice(0, 140) || label, minutes: 30, points: 0, bloom: 'Understand', cpmk: doc.design?.cpmk[0]?.id ?? '', mainCompetency: w.competencies[0] ?? '', alsoCompetencies: [], outcomes: [], description: '', sources: [] });
+    fitBudget(w.items, w.budget);
   });
   ensureVideos(doc);
   return { doc, key };
+});
+/** What a new item could be: the AI suggests its title, text, outcomes, level, time, competencies and sources. */
+on('POST', '/api/courses/:id/outline/item/:key/suggest', async (p) => {
+  const doc = course(p.id); const f = findItem(doc, decodeURIComponent(p.key)); if (!f) throw bad('Unknown item.');
+  if (f.week.finalWeek) throw bad('Final-assessment parts are set up in step 7.');
+  try { await suggestItem(doc, f.week.week, f.item.key); } catch (e) { throw bad(`The suggestion could not be made: ${(e as Error).message}`); }
+  save(doc); return doc;
+});
+on('POST', '/api/courses/:id/outline/item/:key/use-suggestion', async (p) => {
+  const doc = course(p.id); const f = findItem(doc, decodeURIComponent(p.key)); if (!f) throw bad('Unknown item.');
+  editOutline(doc, `Used the suggestion for “${doc.outline?.itemSuggestions?.[f.item.key]?.title ?? f.item.title}”`, f.item.key, () => { try { applyItemSuggestion(doc, f.item); } catch (e) { throw bad((e as Error).message); } fitBudget(f.week.items, f.week.budget); });
+  ensureVideos(doc);
+  return doc;
+});
+on('POST', '/api/courses/:id/outline/item/:key/drop-suggestion', async (p) => {
+  const doc = course(p.id); const k = decodeURIComponent(p.key);
+  if (doc.outline?.itemSuggestions) delete doc.outline.itemSuggestions[k];
+  save(doc); return doc;
 });
 on('DELETE', '/api/courses/:id/outline/item/:key', async (p) => {
   const doc = course(p.id); const f = findItem(doc, decodeURIComponent(p.key)); if (!f) throw bad('Unknown item.');
@@ -405,8 +505,9 @@ on('POST', '/api/courses/:id/outline/approve', async (p) => {
 });
 
 /* step 5 */
-on('POST', '/api/courses/:id/content/:week/generate', async (p) => {
-  const doc = course(p.id); requireApprovedOutline(doc); const w = week(doc, p.week);
+on('POST', '/api/courses/:id/content/:week/generate', async (p, req) => {
+  const doc = course(p.id); requireApprovedOutline(doc); const w = week(doc, p.week); const b = await body(req);
+  const tips = notesOf(doc, 'content', b.tips);
   if (w.finalWeek) throw bad('The final week has no materials to write.');
   busy(doc, `content-${w.week}`);
   if (isRunning(doc, 'content-all')) throw bad('All weeks are being written right now, one after another. Wait until that run has finished.');
@@ -414,7 +515,7 @@ on('POST', '/api/courses/:id/content/:week/generate', async (p) => {
   if (w.week !== first && doc.content[first]?.state !== 'APPROVED') throw bad(`Approve week ${first} first. It is the example the other weeks follow.`);
   doc.content[w.week] = { ...(doc.content[w.week] ?? { items: {} }), state: 'GENERATING', error: undefined };
   runJob(doc, { kind: `content-${w.week}`, label: `Writing week ${w.week} materials`, steps: ['Read the approved outline for this week', 'Write each item', 'Run the automatic checks', 'Second review by the assistant'] },
-    (ctl) => generateWeekContent(doc, w.week, ctl),
+    (ctl) => generateWeekContent(doc, w.week, ctl, undefined, tips),
     (msg) => { doc.content[w.week].state = 'FAILED'; doc.content[w.week].error = msg; });
   return doc;
 });
@@ -807,6 +908,9 @@ on('POST', '/api/courses/:id/quizzes/:week/approve', async (p) => {
 on('PATCH', '/api/courses/:id/final/:kind', async (p, req) => {
   const doc = course(p.id); const b = await body(req); const br = doc.final.branches.find((x) => x.kind === p.kind as FinalKind); if (!br) throw bad('Unknown part.');
   const was = `${br.selected}/${br.points}`;
+  // what the part looks like and the lecturer's notes: used when the part is created (no outline change)
+  if (typeof b.format === 'string') br.format = b.format.trim().slice(0, 160) || undefined;
+  if (typeof b.notes === 'string') br.notes = b.notes.trim().slice(0, 1000) || undefined;
   const apply = () => {
     if (typeof b.selected === 'boolean') br.selected = b.selected;
     if (b.points !== undefined) br.points = Math.max(0, Number(b.points) || 0);
@@ -874,6 +978,22 @@ on('POST', '/api/courses/:id/assistant', async (p, req) => {
         if (lines.length) (msg as { planJson?: string }).planJson = JSON.stringify(pl);
       } catch { /* not a usable plan */ }
     }
+  } else if (s?.value && bpM && doc.design && (s.field === 'competencies' || s.field === 'parts')) {
+    // a new shape for the blueprint: all competencies, or all parts of the selected one
+    const target = bpM[1] ?? 'summary'; const id = bpM[2] ?? ''; const d = doc.design;
+    try {
+      const list = (typeof s.value === 'string' ? JSON.parse(s.value) : s.value) as { title?: string; weight?: number; subs?: { title?: string }[] }[];
+      const ok = Array.isArray(list) && list.length > 0 && list.every((x) => x && typeof x.title === 'string');
+      if (ok && s.field === 'competencies') {
+        msg.suggestion = { field: `Competencies (${d.competencies.length} → ${list.length})`, before: d.competencies.map((c) => `${c.title} (${c.weight}%): ${c.subs.map((x) => x.title).join(', ')}`).join('\n'), after: list.map((c) => `${c.title}${c.weight ? ` (${c.weight}%)` : ''}: ${(c.subs ?? []).map((x) => x.title).join(', ')}`).join('\n'), why: s.why ?? '', status: 'proposed', patch: { kind: 'structure', what: 'competencies' } };
+        (msg as { planJson?: string }).planJson = JSON.stringify(list);
+      }
+      const c = d.competencies.find((x) => x.id === id);
+      if (ok && s.field === 'parts' && target === 'competency' && c) {
+        msg.suggestion = { field: `Parts of “${c.title}”`, before: c.subs.map((x) => x.title).join('\n'), after: list.map((x) => x.title).join('\n'), why: s.why ?? '', status: 'proposed', patch: { kind: 'structure', what: 'parts', id } };
+        (msg as { planJson?: string }).planJson = JSON.stringify(list);
+      }
+    } catch { /* not a usable list */ }
   } else if (s?.value && bpM && doc.design) {
     const target = bpM[1] ?? 'summary'; const id = bpM[2] ?? '';
     const part = designPart(doc, target, id);
@@ -936,6 +1056,10 @@ on('POST', '/api/courses/:id/assistant/:msg/:action', async (p) => {
     if (rw) startWriteWeeks(doc, rw.weeks.map(Number), String(rw.instruction), true);
   } else if (pt.kind === 'design') {
     applyDesignEdit(doc, pt.target, pt.id, pt.field, m.suggestion.after);
+  } else if (pt.kind === 'structure') {
+    const list = JSON.parse((m as { planJson?: string }).planJson ?? '[]');
+    try { if (pt.what === 'competencies') setCompetencies(doc, list); else useParts(doc, pt.id ?? '', list); } catch (e) { throw bad((e as Error).message); }
+    if (doc.outline?.approved) doc.outline.changes.push({ id: uid(4), at: now(), text: pt.what === 'competencies' ? 'Applied the assistant’s new competency list' : 'Applied the assistant’s new competency parts' });
   } else if (pt.kind === 'item') {
     const f = findItem(doc, pt.key); if (!f) throw bad('That item no longer exists.');
     editOutline(doc, `Applied the assistant's suggestion to “${f.item.title}”`, f.item.key, () => {

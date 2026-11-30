@@ -1,10 +1,10 @@
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useParams } from 'react-router-dom';
-import { BookOpen, Check, ChevronDown, CircleAlert, CircleCheck, Cpu, LayoutDashboard, Library, Loader2, Lock, Sparkles, X } from 'lucide-react';
+import { BookOpen, Check, ChevronDown, CircleAlert, CircleCheck, Cpu, LayoutDashboard, Library, Loader2, Lock, PanelRightClose, PanelRightOpen, Sparkles, X } from 'lucide-react';
 import { CourseCover, Logo } from '../brand';
 import { Assistant } from '../copilot/Copilot';
-import { runningJobs, useApp, useDoc } from '../../store/app';
+import { AWAY_TEXT, runningJobs, useApp, useDoc } from '../../store/app';
 import { STEPS, journey } from '../../../shared/journey.ts';
 import type { CourseDoc } from '../../../shared/course.ts';
 import { ease } from '../ui';
@@ -25,12 +25,47 @@ export function AppShell() {
           <NavLink to="/prompts"><Library aria-hidden="true" />AI instructions</NavLink>
         </nav>
         <div className="spacer" />
+        <AssistantToggle />
         <span className="avatar" title="Lecturer">L</span>
       </header>
       <StorageNote />
+      <AwayBar />
       <Outlet />
       <Toasts />
     </div>
+  );
+}
+
+/** One calm bar while the server restarts or wakes up (instead of an error every few seconds). */
+function AwayBar() {
+  const away = useApp((s) => s.away);
+  if (!away) return null;
+  return <div className="away-bar" role="status"><Loader2 className="spin" aria-hidden="true" /><span>{AWAY_TEXT}</span></div>;
+}
+
+/** The assistant's button in the top bar (course pages): opens and hides the assistant panel on the right. */
+function AssistantToggle() {
+  const loc = useLocation();
+  const id = loc.pathname.match(/^\/c\/([^/]+)/)?.[1];
+  const doc = useDoc(id);
+  const { assistantOpen, setAssistantOpen } = useApp();
+  // a reply that arrived while the panel was hidden shows a dot
+  const last = doc?.assistant.filter((m) => m.role === 'assistant').at(-1)?.id ?? '';
+  // what was the last reply when this course was opened (null until it has loaded): only newer replies get the dot
+  const [seen, setSeen] = useState<{ id: string; last: string } | null>(null);
+  useEffect(() => { if (doc && (!seen || seen.id !== doc.id)) setSeen({ id: doc.id, last }); }, [doc, last, seen]);
+  useEffect(() => { if (assistantOpen && doc) setSeen({ id: doc.id, last }); }, [assistantOpen, last, doc?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // the video editor has its own assistant inside the editor
+  if (!doc || /\/videos\/[^/]+\/?$/.test(loc.pathname)) return null;
+  const unread = !assistantOpen && !!last && seen?.id === doc.id && last !== seen.last;
+  return (
+    <button className="assist-toggle" data-on={assistantOpen || undefined} aria-pressed={assistantOpen} aria-controls="assistant-panel"
+      title={assistantOpen ? 'Hide the assistant panel' : 'Show the assistant panel on the right'} onClick={() => setAssistantOpen(!assistantOpen)}>
+      <Mascot size={26} talking={assistantOpen} />
+      <span>{assistantOpen ? 'Hide assistant' : 'Assistant'}</span>
+      {assistantOpen ? <PanelRightClose aria-hidden="true" /> : <PanelRightOpen aria-hidden="true" />}
+      {unread && <span className="assist-toggle-dot" aria-label="New reply" />}
+    </button>
   );
 }
 
@@ -105,6 +140,13 @@ export function CourseShell() {
     return () => window.clearInterval(t);
   }, [courseId, busy, load]);
 
+  // Escape hides the assistant panel (when the focus is not in a text box)
+  useEffect(() => {
+    if (!assistantOpen) return;
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape' && !(e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) && !document.querySelector('[role="dialog"][aria-modal="true"]')) setAssistantOpen(false); };
+    window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
+  }, [assistantOpen, setAssistantOpen]);
+
   if (!doc && lost) return <LostCourse id={courseId} message={lost} />;
   if (!doc) return <main id="main" className="route-loading" aria-busy="true" />;
   const j = journey(doc);
@@ -113,9 +155,10 @@ export function CourseShell() {
   // The video editor uses the whole screen and has its own assistant panel.
   const focus = /\/videos\/[^/]+\/?$/.test(loc.pathname);
   const u = doc.usage;
+  const dock = assistantOpen && !focus;
 
   return (
-    <div className={`course-layout${focus ? ' course-layout--focus' : ''}`}>
+    <div className={`course-layout${focus ? ' course-layout--focus' : ''}${dock ? ' with-copilot' : ''}`}>
       <nav className="rail" aria-label="Course steps">
         <Link to={base} className="rail-course">
           <CourseCover seed={doc.id.split('').reduce((s, c) => s + c.charCodeAt(0), 0)} height={52} label={doc.code || undefined} />
@@ -157,37 +200,8 @@ export function CourseShell() {
 
       <div className="course-main"><Outlet /></div>
 
-      {/* the assistant: a character in the bottom-right corner that opens a chat window (the video editor has its own) */}
-      {!focus && <AssistantLauncher doc={doc} open={assistantOpen} setOpen={setAssistantOpen} />}
+      {/* the assistant: a panel on the right that makes room for itself (never covers the page); hidden from the top bar */}
+      {dock && <aside id="assistant-panel" className="copilot-dock" aria-label="Assistant panel"><Assistant doc={doc} /></aside>}
     </div>
-  );
-}
-
-function AssistantLauncher({ doc, open, setOpen }: { doc: CourseDoc; open: boolean; setOpen: (o: boolean) => void }) {
-  // a reply that arrived while the window was closed shows a dot on the character
-  const last = doc.assistant.filter((m) => m.role === 'assistant').at(-1)?.id ?? '';
-  const [seen, setSeen] = useState(last);
-  useEffect(() => { if (open) setSeen(last); }, [open, last]);
-  useEffect(() => {
-    if (!open) return;
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
-    window.addEventListener('keydown', k); return () => window.removeEventListener('keydown', k);
-  }, [open, setOpen]);
-  const unread = !open && last && last !== seen;
-  return (
-    <>
-      <AnimatePresence>
-        {open && (
-          <motion.div className="assist-pop" role="dialog" aria-label="Assistant" initial={{ opacity: 0, y: 16, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 12, scale: 0.98, transition: { duration: 0.15 } }} transition={{ duration: 0.25, ease }}>
-            <Assistant doc={doc} />
-          </motion.div>
-        )}
-      </AnimatePresence>
-      <button className="assist-fab" aria-expanded={open} aria-label={open ? 'Close the assistant' : 'Open the assistant'} title={open ? 'Close the assistant' : 'Ask the assistant'} onClick={() => setOpen(!open)}>
-        <Mascot size={52} talking={open} />
-        {open ? <span className="assist-fab-x" aria-hidden="true"><X /></span> : <span className="assist-fab-tip">Ask me</span>}
-        {unread && <span className="assist-fab-dot" aria-label="New reply" />}
-      </button>
-    </>
   );
 }

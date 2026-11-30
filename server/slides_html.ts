@@ -7,7 +7,7 @@
  * captured one by one through the Chrome DevTools Protocol and turned into video with ffmpeg.
  */
 import { spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -69,17 +69,46 @@ function browserPath() {
 }
 const freePort = () => new Promise<number>((res) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = (s.address() as { port: number }).port; s.close(() => res(p)); }); });
 
+/** Does this slide page draw a 3D scene (three.js)? Only those need the browser's software 3D engine. */
+export const needsWebgl = (pageFile: string) => { try { return /three\.min\.js/.test(readFileSync(pageFile, 'utf8')); } catch { return true; } };
+
+/** Memory of a process and all its children in MB (Linux only, read from /proc; 0 elsewhere). For the diagnostics log. */
+export function treeRssMb(pid?: number): number {
+  if (!pid || process.platform !== 'linux') return 0;
+  try {
+    const kids = new Map<number, number[]>(); const rss = new Map<number, number>();
+    for (const d of readdirSync('/proc')) {
+      if (!/^\d+$/.test(d)) continue;
+      try {
+        const st = readFileSync(`/proc/${d}/status`, 'utf8');
+        const pp = Number(st.match(/^PPid:\s+(\d+)/m)?.[1]); const kb = Number(st.match(/^VmRSS:\s+(\d+)/m)?.[1] ?? 0);
+        rss.set(Number(d), kb); kids.set(pp, [...(kids.get(pp) ?? []), Number(d)]);
+      } catch { /* gone */ }
+    }
+    let kb = 0; const todo = [pid];
+    while (todo.length) { const p = todo.pop()!; kb += rss.get(p) ?? 0; todo.push(...(kids.get(p) ?? [])); }
+    return Math.round(kb / 1024);
+  } catch { return 0; }
+}
+
 /** A small headless browser session used to photograph the slides. */
 export class Capture {
   private ws!: WebSocket; private id = 0; private pending = new Map<number, (v: any) => void>();
   private proc!: ReturnType<typeof spawn>; private prof!: string;
+  /** webgl: start the software 3D engine (only 3D slides need it; without it the browser uses less memory). */
+  private opts: { webgl?: boolean };
+  constructor(opts: { webgl?: boolean } = {}) { this.opts = opts; }
+  get pid() { return this.proc?.pid; }
   async open() {
     const port = await freePort();
     this.prof = mkdtempSync(join(tmpdir(), 'racik_cap_'));
-    this.proc = spawn(browserPath(), ['--headless=new', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', `--remote-debugging-port=${port}`, `--user-data-dir=${this.prof}`, '--window-size=1920,1080',
+    const low = ENV.RACIKILMU_LOW_MEMORY === '1';
+    const gl = !low || this.opts.webgl !== false ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] : ['--disable-gpu', '--disable-3d-apis'];
+    this.proc = spawn(browserPath(), ['--headless=new', ...gl, `--remote-debugging-port=${port}`, `--user-data-dir=${this.prof}`, '--window-size=1920,1080',
       '--force-device-scale-factor=1', '--hide-scrollbars', '--mute-audio', '--no-first-run', '--allow-file-access-from-files',
-      // small hosts: one renderer, no background services, a smaller script heap
-      ...(ENV.RACIKILMU_LOW_MEMORY === '1' ? ['--renderer-process-limit=1', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--disable-features=Translate,MediaRouter,OptimizationHints', '--js-flags=--max-old-space-size=192'] : []),
+      // small hosts: one renderer, no background services, a smaller script heap and smaller caches
+      ...(low ? ['--renderer-process-limit=1', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--disable-default-apps', '--disable-sync',
+        '--disable-features=Translate,MediaRouter,OptimizationHints,BackForwardCache,AudioServiceOutOfProcess', '--js-flags=--max-old-space-size=192', '--disk-cache-size=1048576', '--media-cache-size=1048576'] : []),
       'about:blank'], { stdio: 'ignore' });
     let url: string | undefined;
     for (let i = 0; i < 80 && !url; i++) {
@@ -116,6 +145,13 @@ export class Capture {
     try { this.ws?.close(); } catch { /* closed */ }
     try { this.proc?.kill(); } catch { /* gone */ }
     setTimeout(() => { try { rmSync(this.prof, { recursive: true, force: true }); } catch { /* locked */ } }, 1500);
+  }
+  /** Close and wait until the browser has really exited (its memory is free), at most 5 s. */
+  async shut() {
+    const p = this.proc;
+    const gone = !p || p.exitCode !== null || p.signalCode !== null ? Promise.resolve() : new Promise<void>((ok) => { p.once('exit', () => ok()); setTimeout(ok, 5000); });
+    this.close();
+    await gone;
   }
 }
 

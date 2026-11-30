@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowRight, Check, CircleCheck, Eye, FileText, Lock, Pencil, RefreshCw, Save, Sparkles, Wand2 } from 'lucide-react';
-import { Empty, Page, StateChip, Tabs, TypeBadge } from '../../components/ui';
+import { Empty, Modal, Page, StateChip, Tabs, TypeBadge } from '../../components/ui';
+import { NotesForAI } from '../../components/guide/NotesForAI';
 import { LockedStep, StepFooter, StepHead, useCourse, useCourseBase } from '../../components/guide/StepGuide';
 import type { BuildState, CourseDoc } from '../../../shared/course.ts';
 import { journey } from '../../../shared/journey.ts';
@@ -20,6 +21,8 @@ export function Content() {
   const [tab, setTab] = useState<'read' | 'quality'>('read');
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
+  const [ask, setAsk] = useState(false);
+  const [tips, setTips] = useState('');
   const weekN = Number(params.get('week') ?? 1);
   useScope(`content/week/${weekN}`, `Step 5 · Week ${weekN} materials`);
   const sel = params.get('item');
@@ -37,11 +40,20 @@ export function Content() {
   const blockedBySample = w.week !== firstWeek && doc.content[firstWeek]?.state !== 'APPROVED';
   const busy = isBusy(doc, `content-${w.week}`) || isBusy(doc, 'content-all');
   const go = (n: number, key?: string) => { setParams(key ? { week: String(n), item: key } : { week: String(n) }, { replace: !!key }); };
-  const write = () => act(doc.id, 'POST', `/content/${w.week}/generate`);
+  /** Writing first shows what will happen and takes the lecturer's tips (optional). */
+  const write = () => { setTips(doc.aiNotes?.content ?? ''); setAsk(true); };
+  const runWrite = async () => { setAsk(false); await act(doc.id, 'POST', `/content/${w.week}/generate`, { tips }, `Writing week ${w.week} started. It takes about a minute; you can keep working.`); };
+  const firstDone = doc.content[firstWeek]?.state === 'APPROVED';
+  const nItems = items.length;
 
   return (
     <Page wide>
       <StepHead stepId="content" mark="weekly materials" actions={<WriteAllButton doc={doc} />} />
+      <ol className="approve-steps" style={{ margin: '0 0 16px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(14rem, 1fr))', gap: 10 }} aria-label="How this step works">
+        <li data-ok={doc.content[firstWeek] && Object.keys(doc.content[firstWeek].items).length ? true : undefined}><span className="as-n">1</span><span className="grow"><strong>Write week {firstWeek}</strong><span>It is the example the other weeks follow.</span></span></li>
+        <li data-ok={firstDone || undefined}><span className="as-n">{firstDone ? <Check aria-hidden="true" /> : 2}</span><span className="grow"><strong>Read and approve week {firstWeek}</strong><span>Fix what the quality check marks, then approve.</span></span></li>
+        <li><span className="as-n">3</span><span className="grow"><strong>Write the other weeks</strong><span>One at a time, or all at once with “Write all weeks”.</span></span></li>
+      </ol>
       <Working doc={doc} kind="content-all" title="Writing several weeks, one after another" />
       <nav className="week-strip" aria-label="Weeks">
         {weeks.map((x) => {
@@ -121,6 +133,20 @@ export function Content() {
         </div>
       )}
       <StepFooter stepId="content" />
+      <Modal open={ask} onClose={() => setAsk(false)} title={`Write week ${w.week}`} width={680}
+        footer={<><button className="btn btn--ghost" onClick={() => setAsk(false)}>Cancel</button><button className="btn btn--accent" onClick={runWrite}><Wand2 />Write week {w.week}</button></>}>
+        <div className="stack" style={{ gap: 16 }}>
+          <div><strong>What happens</strong>
+            <ul className="what-list">
+              <li>The assistant writes the {nItems} item{nItems === 1 ? '' : 's'} of week {w.week} ({items.map((i) => i.title).slice(0, 4).join('; ')}{nItems > 4 ? '; …' : ''}) from the approved outline and your files.</li>
+              <li>It then runs the automatic checks and reads everything a second time for mistakes.</li>
+              <li>Takes about a minute ({nItems + 1} AI text calls). You can keep working meanwhile.{cw && Object.keys(cw.items).length ? ' It replaces the current text of this week.' : ''}</li>
+              <li>Then you read the items, fix what the quality check marks, and approve the week.{w.week === firstWeek ? ' This week is the example the other weeks follow.' : ''}</li>
+            </ul>
+          </div>
+          <NotesForAI step="content" value={tips} onChange={setTips} label="Tips and context for the writer (optional)" />
+        </div>
+      </Modal>
     </Page>
   );
 }

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { join } from 'node:path';
 import type { CourseDoc, JobDoc } from '../shared/course.ts';
 import { DATA_DIR, now, uid } from './util.ts';
-import { removeCourse, syncCourse } from './storage.ts';
+import { allowCourse, removeCourse, syncCourse } from './storage.ts';
 
 const COURSES = join(DATA_DIR, 'courses');
 mkdirSync(COURSES, { recursive: true });
@@ -19,13 +19,35 @@ export function loadDocs() {
     if (!existsSync(f)) continue;
     try {
       const doc = JSON.parse(readFileSync(f, 'utf8')) as CourseDoc;
-      // jobs that were running when the server stopped cannot resume
-      for (const j of doc.jobs) if (j.state === 'running') { j.state = 'failed'; j.error = 'The server restarted while this was running. Start it again.'; }
+      settleInterrupted(doc);
       docs.set(id, doc);
     } catch { /* skip unreadable */ }
   }
   try { times = JSON.parse(readFileSync(TIMES_FILE, 'utf8')); } catch { /* first run */ }
   return docs.size;
+}
+
+const RESTARTED = 'The server restarted while this was running, so it stopped. On a small host this usually means it ran out of memory. Start it again.';
+/**
+ * Work cut off by a restart cannot resume: its job and every state that said "working on it" become "did not finish",
+ * so no page keeps showing a spinner for work that is no longer running.
+ */
+export function settleInterrupted(doc: CourseDoc) {
+  for (const j of doc.jobs) if (j.state === 'running') {
+    j.state = 'failed'; j.error = RESTARTED; j.finishedAt = j.finishedAt ?? now();
+    for (const s of j.steps) if (s.state === 'running') s.state = 'failed';
+  }
+  for (const v of doc.videos ?? []) {
+    let cut = false;
+    for (const k of Object.keys(v.steps) as (keyof typeof v.steps)[]) if (v.steps[k] === 'RUNNING') { v.steps[k] = 'FAILED'; cut = true; }
+    if (cut) v.error = 'The server restarted while this video was being made, so it stopped (on a small host this usually means it ran out of memory). Your slides and voice are kept. Press “Make the video” to try again.';
+  }
+  for (const cw of Object.values(doc.content ?? {})) {
+    if (cw.queued) cw.queued = false;
+    if (cw.state === 'GENERATING') { cw.state = Object.keys(cw.items ?? {}).length ? 'IN_REVIEW' : 'FAILED'; cw.error = RESTARTED; }
+  }
+  for (const q of Object.values(doc.quizzes ?? {})) if (q.state === 'GENERATING') { q.state = q.questions?.length ? 'IN_REVIEW' : 'FAILED'; }
+  for (const b of doc.final?.branches ?? []) if (b.state === 'GENERATING') { b.state = b.markdown ? 'IN_REVIEW' : 'FAILED'; b.error = RESTARTED; }
 }
 
 export const courseDir = (id: string) => join(COURSES, id);
@@ -36,6 +58,7 @@ export const listDocs = () => [...docs.values()];
 export const getDoc = (id: string) => docs.get(id);
 
 export function createDoc(doc: CourseDoc) {
+  allowCourse(doc.id);
   mkdirSync(filesDir(doc.id), { recursive: true });
   docs.set(doc.id, doc);
   saveNow(doc);
@@ -43,11 +66,15 @@ export function createDoc(doc: CourseDoc) {
 
 export function deleteDoc(id: string) {
   docs.delete(id);
+  // a save that was still waiting would write the deleted course back (and copy it to storage, so it returned after a restart)
+  clearTimeout(timers.get(id)); timers.delete(id);
   rmSync(courseDir(id), { recursive: true, force: true });
   void removeCourse(id);
 }
 
 function saveNow(doc: CourseDoc) {
+  // a course that was deleted while work on it was still running is never written again
+  if (docs.get(doc.id) !== doc) return;
   const dir = courseDir(doc.id);
   mkdirSync(dir, { recursive: true });
   const tmp = join(dir, 'course.json.tmp');
@@ -66,6 +93,7 @@ function saveNow(doc: CourseDoc) {
 
 /** Debounced save; every mutation calls this. */
 export function save(doc: CourseDoc) {
+  if (docs.get(doc.id) !== doc) return;
   doc.updatedAt = now();
   clearTimeout(timers.get(doc.id));
   timers.set(doc.id, setTimeout(() => { try { saveNow(doc); } catch (e) { console.error(`[save ${doc.id}]`, e); } }, 250));

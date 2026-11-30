@@ -28,16 +28,57 @@ export interface SourceDoc {
   pages?: number;
   excerpt?: string;          // first lines, for display
   url?: string;              // for links (never fetched)
+  roleSet?: boolean;         // the category was chosen by the lecturer (not guessed)
   lecturerOnly?: boolean;    // answer keys and solutions: never cited in student text, never in the student package
 }
 
 /** A source the assistant may quote and list in a reading's references. Link lists, notes, figures and lecturer-only files are not. */
+/** What the lecturer can say a file is: a source role, or an answer key (kept for the lecturer, never quoted to students). */
+export type FileCategory = SourceRole | 'answer_key';
+export const FILE_CATEGORIES: FileCategory[] = ['curriculum', 'book', 'article', 'dataset', 'app', 'figure', 'notes', 'answer_key', 'index', 'other'];
+/** What the AI does with each kind of file (shown to the lecturer when choosing a category). */
+export const CATEGORY_USE: Record<FileCategory, { label: string; use: string }> = {
+  curriculum: { label: 'Curriculum document', use: 'The module document, syllabus or RPS. The blueprint and the weekly plan are drafted mainly from it.' },
+  book: { label: 'Book or chapter', use: 'Quoted in the readings with page numbers; listed as a reference for students.' },
+  article: { label: 'Article or paper', use: 'Quoted where it fits a week; listed as a reference for students.' },
+  dataset: { label: 'Dataset or spreadsheet', use: 'Used for exercises, worked examples and charts. Numbers are taken as they are.' },
+  app: { label: 'Interactive app or notebook', use: 'Linked from the week it belongs to (HTML apps, notebooks).' },
+  figure: { label: 'Picture or diagram', use: 'Can be shown in slides and readings. Not quoted as text.' },
+  notes: { label: 'Notes and plans', use: 'Background for the AI (plans, briefs, style guides). Never quoted or listed as a reference.' },
+  answer_key: { label: 'Answer key (lecturer only)', use: 'Helps the AI check answers. Never shown to students or put in the student package.' },
+  index: { label: 'List of links', use: 'A list of web links. The links are never opened; add the files themselves to use them.' },
+  other: { label: 'Other', use: 'Read, but used only when it clearly fits. Choose a better category if you can.' },
+};
+/** A first guess from the file name and type (the lecturer confirms or changes it). */
+export function guessCategory(path: string): FileCategory {
+  const p = path.toLowerCase(); const name = p.split('/').pop() ?? p; const ext = name.includes('.') ? name.slice(name.lastIndexOf('.')) : '';
+  if (/\b(kunci|jawaban|answers?|answer[ _-]?key|solutions?|solusi|pembahasan)\b/.test(p.replace(/[_-]/g, ' '))) return 'answer_key';
+  if (['.png', '.jpg', '.jpeg', '.svg', '.webp', '.gif'].includes(ext)) return 'figure';
+  if (['.ipynb', '.html', '.htm'].includes(ext) || /interaktif|interactive/.test(p)) return 'app';
+  if (['.csv', '.xlsx', '.xls', '.json'].includes(ext) || /dataset/.test(p)) return 'dataset';
+  const words = p.replace(/[_\-.]/g, ' ');
+  if (/\b(rps|silabus|syllabus|kurikulum|curriculum|modul|module|course outline|sap|gbpp|cpmk|rencana pembelajaran)\b/.test(words)) return 'curriculum';
+  if (/\b(sumber|links?|daftar pustaka|bibliograph\w*|reading list)\b/.test(words) && ['.md', '.txt'].includes(ext)) return 'index';
+  if (/\b(paper|artikel|article|journal|jurnal|proceeding)\b/.test(words)) return 'article';
+  if (/\b(book|buku|chapter|bab|textbook|handbook)\b/.test(words)) return 'book';
+  if (/\b(readme|notes?|catatan|plan|brief|guide|panduan|petunjuk|about|overview|ikhtisar|style)\b/.test(words) || ['.md', '.txt'].includes(ext)) return 'notes';
+  if (ext === '.pdf') return 'book';
+  if (ext === '.docx' || ext === '.doc') return 'curriculum';
+  return 'other';
+}
+
 export const citeable = (s: SourceDoc) => s.status === 'ready' && s.kind === 'file' && !['figure', 'index', 'notes'].includes(s.role) && !s.lecturerOnly;
 
 export interface GapDoc { id: string; severity: 'must' | 'important' | 'check' | 'minor'; title: string; detail: string; status: 'open' | 'handled' }
 
 export interface SubCompetency { id: string; title: string; weight: number; bloom: Bloom; indicator: string; struggling: string }
-export interface Competency { id: string; title: string; weight: number; description: string; subs: SubCompetency[] }
+export interface Competency {
+  id: string; title: string; weight: number; description: string; subs: SubCompetency[];
+  /** The lecturer renamed or redescribed it: its parts may still describe the old meaning (cleared when the parts are updated or kept). */
+  renamedFrom?: string;
+  /** Parts the AI suggested to fit the new meaning (not used until the lecturer presses "Use these parts"). */
+  partsSuggestion?: { parts: { title: string; bloom: Bloom; indicator: string; struggling: string }[]; why: string };
+}
 export interface Clo { id: string; bloom: string; text: string }
 export interface Cpmk { id: string; bloom: string; text: string; passing: string; weeks: number[]; competencies: string[] }
 export interface Choice { id: string; topic: string; options: { id: 'curriculum' | 'standard'; label: string; detail: string }[]; decided?: 'curriculum' | 'standard' }
@@ -89,6 +130,15 @@ export interface Outline {
   approved?: { version: number; at: string; hash: string; weeksJson: string };
   changes: OutlineChange[];
   history: string[];          // JSON snapshots for undo (latest last)
+  /** What the AI suggests for an item the lecturer added (not used until the lecturer presses "Use this"). */
+  itemSuggestions?: Record<string, ItemSuggestion>;
+}
+export interface ItemSuggestion {
+  title: string; description: string; outcomes: string[]; minutes: number; bloom: Bloom;
+  mainCompetency: string; alsoCompetencies: string[]; sources: string[];
+  why: string;                // what the item does for students this week
+  look?: string;              // how it could look (for a video: its shape, the worked example and the visuals)
+  at: string;
 }
 
 export interface Check { id: string; name: string; what: string; ok: boolean; level: 'ok' | 'check' | 'fix'; detail: string; itemKeys?: string[] }
@@ -270,8 +320,18 @@ export interface FinalBranch {
   rubric?: { criterion: string; weight: number; levels: string[] }[];
   competencies?: string[];    // competency (domain) ids this part assesses
   outcomes?: string[];        // what students show in this part (course language)
+  format?: string;            // what it looks like, chosen by the lecturer (see FINAL_FORMATS)
+  notes?: string;             // the lecturer's notes for the AI when it creates this part
   error?: string;
 }
+
+/** What each final-assessment part can look like (the lecturer picks one, or writes their own). */
+export const FINAL_FORMATS: Record<FinalKind, { label: string; what: string; formats: string[] }> = {
+  capstone_project: { label: 'Capstone project', what: 'Students bring the course together in one piece of work.', formats: ['Business plan report', 'Pitch deck with a financial model', 'Prototype with a short report', 'Portfolio of the weekly work'] },
+  spoken_interview: { label: 'Spoken interview', what: 'A short one-to-one conversation that checks understanding.', formats: ['Oral defence of the capstone', 'Case questions, one-to-one', 'Recorded video answers'] },
+  case_study: { label: 'Case study', what: 'Students analyse a realistic case with what they learned.', formats: ['Written case analysis', 'Spreadsheet analysis with a short memo', 'Group case presentation'] },
+  enrichment_assessment: { label: 'Enrichment assessment', what: 'An extra task that stretches strong students and supports others.', formats: ['Reflective essay', 'Peer review of another team', 'Short research summary', 'Auto-marked online quiz'] },
+};
 
 export interface Decision { id: string; gate: 'sources' | 'outline' | 'sample_week' | 'review'; at: string; note: string; version?: number }
 
@@ -306,7 +366,8 @@ export interface AssistantMessage {
       | { kind: 'week'; week: number; field: 'rewrite' | 'plan' }
       | { kind: 'course' }
       | { kind: 'item_rewrite'; key: string }
-      | { kind: 'design'; target: 'competency' | 'sub' | 'clo' | 'cpmk' | 'rule' | 'summary'; id: string; field: string };
+      | { kind: 'design'; target: 'competency' | 'sub' | 'clo' | 'cpmk' | 'rule' | 'summary'; id: string; field: string }
+      | { kind: 'structure'; what: 'competencies' | 'parts'; id?: string };
   };
 }
 
@@ -337,6 +398,10 @@ export interface CourseDoc {
   roots: string[];
   /** The course's own folder of uploaded files (one of the roots); shown as "Uploaded files", never as a server path. */
   uploadRoot?: string;
+  /** The lecturer's category for a file (path inside its folder, with "/"), kept when the files are read again. */
+  roleHints?: Record<string, FileCategory>;
+  /** The lecturer's own notes for the AI, per step (optional): "outline", "design", "content", "final". */
+  aiNotes?: Record<string, string>;
   sources: SourceDoc[];
   gaps: GapDoc[];
   design?: Design;
