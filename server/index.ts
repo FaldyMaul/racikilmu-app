@@ -17,6 +17,7 @@ import { DEFAULT_THEME } from '../shared/themes.ts';
 import { planFromSetup, planVideo } from './video.ts';
 import { applyDesign, assemble, designSlides, ensureVideos, prepareVideoDocs, invalidateRender, makeStoryboard, makeVisuals, makeVoice, recommendAvatars, resetFrom, storyboardChecks, styleOf, writeHtml } from './video.ts';
 import { presenterAvailable } from './library.ts';
+import { checkRenderInputs, planRender } from './render.ts';
 import { LIB_DIR, PRESENTERS, PREVIEW_TEXT, addCustomVoice, assetSize, customVoices, libraryInfo, prepareCloneAudio, voicePreview, warmPresenters } from './library.ts';
 import { cloneVoice } from './fal.ts';
 import { extractFrameworks, importPacks } from './frameworks.ts';
@@ -807,6 +808,19 @@ function startMake(doc: CourseDoc, v: VideoDoc) {
     v.steps.approve = 'WAITING';
   }, (msg) => { for (const s of todo) if (v.steps[s] === 'RUNNING') v.steps[s] = 'FAILED'; v.error = msg; });
 }
+/**
+ * What making this video involves, as data (docs/LOCAL_RENDER_SPEC.md 5.2): read-only, behind the access check like
+ * every route. The files it lists are served from /files and /library. Needs the voice (and pictures) made first.
+ */
+on('GET', '/api/courses/:id/videos/:vid/render-plan', async (p) => {
+  const doc = course(p.id); const v = video(doc, p.vid);
+  const style = styleOf(doc, v);
+  try { checkRenderInputs(doc, v, style); } catch (e) { throw bad((e as Error).message); }
+  const htmlSlide = (x: Slide) => style.mode === 'html' || x.block === 'case';
+  if (v.slides.some((x) => htmlSlide(x) && !existsSync(join(filesDir(doc.id), 'videos', v.id, 'html', `slide_${String(x.n).padStart(2, '0')}.html`)))) writeHtml(doc, v);
+  await mediaReady();
+  return (await planRender(doc, v, style)).plan;
+});
 on('POST', '/api/courses/:id/videos/:vid/redo/:step', async (p) => {
   const doc = course(p.id); const v = video(doc, p.vid);
   busy(doc, `video-${v.id}`);

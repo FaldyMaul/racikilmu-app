@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Spike A4: HTML-in-canvas probe</title>
+<style>body { margin: 0; } #c { width: 960px; height: 540px; display: block; } #log { font: 12px Consolas, monospace; white-space: pre-wrap; }</style>
+</head>
+<body>
+<!-- Option A4 probe (docs/LOCAL_RENDER_SPEC.md): can the browser draw a live slide page (same-origin iframe, child of a
+     drawable canvas) into the canvas, at a chosen time, without tainting it? Query: ?page=<url>&t=<seconds>
+     Chrome/Edge 158 spell the opt-in as content="drawable" on the canvas and "drawable" on each child it draws. -->
+<canvas id="c" width="1920" height="1080" content="drawable"><iframe id="f" drawable style="width:1920px;height:1080px;border:0"></iframe></canvas>
+<div id="log"></div>
+<script type="module">
+const qs = new URLSearchParams(location.search);
+const R = { steps: [] }; window.__a4 = R;
+const log = (s) => { R.steps.push(s); document.getElementById('log').textContent += s + '\n'; };
+const c = document.getElementById('c'); const f = document.getElementById('f'); const ctx = c.getContext('2d');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+try {
+  await new Promise((ok) => { f.onload = ok; f.src = qs.get('page'); });
+  const w = f.contentWindow;
+  for (let i = 0; i < 300 && w.__ready !== true; i++) await sleep(25);
+  log(`page ready: ${w.__ready}`);
+  const t = Number(qs.get('t') ?? 5);
+  const times = [];
+  for (const tt of [t, t + 0.04, t + 0.08, t + 0.12, t + 0.16]) {
+    w.setTime(tt);
+    const t0 = performance.now();
+    const drawn = await new Promise((ok) => {
+      c.onpaint = () => { try { ctx.clearRect(0, 0, 1920, 1080); ctx.drawElementImage(f, 0, 0, 1920, 1080); ok('ok'); } catch (e) { ok(`drawElementImage threw: ${e}`); } };
+      c.requestPaint();
+      setTimeout(() => ok('no paint event within 2 s'), 2000);
+    });
+    times.push(Math.round(performance.now() - t0));
+    if (drawn !== 'ok') { log(drawn); break; }
+  }
+  log(`paint+draw ms per frame: ${times.join(', ')}`);
+  const px = ctx.getImageData(960, 540, 1, 1).data; log(`centre pixel ${[...px].join(',')}`);
+  try { const vf = new VideoFrame(c, { timestamp: 0 }); vf.close(); log('VideoFrame from canvas: ok (not tainted)'); } catch (e) { log(`VideoFrame from canvas: ${e}`); }
+  w.setTime(t);
+  await new Promise((ok) => { c.onpaint = () => { ctx.clearRect(0, 0, 1920, 1080); ctx.drawElementImage(f, 0, 0, 1920, 1080); ok(); }; c.requestPaint(); setTimeout(ok, 2000); });
+  R.png = c.toDataURL('image/png');
+  R.ok = true;
+} catch (e) { log(`failed: ${e?.stack ?? e}`); }
+window.__spikeDone = true;
+</script>
+</body>
+</html>

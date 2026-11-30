@@ -5,30 +5,26 @@
  *   → master render with ffmpeg: presenter loop (keyed green screen, no lip-sync),
  *     logos, burned subtitles, closing outro.
  */
-import { execFile } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
-import { promisify } from 'node:util';
-import ffmpegStatic from 'ffmpeg-static';
-import type { AvatarSide, Check, CourseDoc, Slide, SlideLayout, SubtitleStyle, VideoDoc, VideoStep, VideoStyle } from '../shared/course.ts';
+import type { AvatarSide, Check, CourseDoc, Slide, SlideLayout, VideoDoc, VideoStep, VideoStyle } from '../shared/course.ts';
 import { image, llmJson, speech } from './fal.ts';
 import { filesDir, fileUrl } from './store.ts';
 import { findItem, system, weekSection } from './pipeline.ts';
 import { CASE_LAYOUTS, LAYOUT_GROUPS, PALETTES, SYSTEMS } from '../shared/themes.ts';
 import type { CaseLook, Theme } from '../shared/course.ts';
-import { ENV, words } from './util.ts';
+import { words } from './util.ts';
 import type { JobCtl } from './store.ts';
-import { FRAMES, LIB_DIR, OUTRO_SRC, PRESENTERS, builtInAssets, ensurePose, keyFilter, voiceSpec } from './library.ts';
-import { Capture, ICONS, captureSlide, ensureFonts, ensureVendor, needsWebgl, slidePage, treeRssMb } from './slides_html.ts';
-import { WPM, defaultLayout, estSec, pictureBox, recommendedStyle, slideDur } from '../shared/video.ts';
+import { PRESENTERS, voiceSpec } from './library.ts';
+import { ICONS, ensureFonts, ensureVendor, slidePage } from './slides_html.ts';
+import { WPM, defaultLayout, recommendedStyle, slideDur } from '../shared/video.ts';
+import { srtText, vttText } from '../shared/render.ts';
+import { checkRenderInputs, ffmpegAvailable, planRender, renderWithFfmpeg } from './render.ts';
 import { parseAmount } from '../shared/numbers.ts';
 export { parseAmount };
 export { recommendedStyle };
 export { WPM };
 
-const ffmpegPath = ffmpegStatic as unknown as string | null;
-const run = promisify(execFile);
-const FPS = 25;
 const STEPS: VideoStep[] = ['storyboard', 'check', 'slides', 'voice', 'assemble', 'approve'];
 const LAYOUTS: SlideLayout[] = LAYOUT_GROUPS.flatMap((g) => g.items.map((i) => i.id));
 /** Layouts that need the whole width: no presenter (Module 10/11: 0 % avatar on fidelity slides and case simulations). */
@@ -526,215 +522,23 @@ ${subs.map((s, i) => `${i + 1}. ${s.narration}`).join('\n')}`,
   } else subs.forEach((s) => { s.subtitle = s.narration; });
 }
 
-/* -------------------------------- subtitles -------------------------------- */
-
-const ts = (t: number, sep: '.' | ',') => {
-  const h = Math.floor(t / 3600); const m = Math.floor((t % 3600) / 60); const s = t % 60;
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${s.toFixed(3).padStart(6, '0').replace('.', sep)}`;
-};
-const assTs = (t: number) => { const h = Math.floor(t / 3600); const m = Math.floor((t % 3600) / 60); const s = t % 60; return `${h}:${String(m).padStart(2, '0')}:${s.toFixed(2).padStart(5, '0')}`; };
-
-export function cues(text: string, start: number, dur: number) {
-  const parts = (text.match(/[^.!?]+[.!?]*/g) ?? [text]).flatMap((p) => {
-    const out: string[] = []; let cur = '';
-    for (const w of p.trim().split(/\s+/)) { if ((cur + ' ' + w).trim().length > 84) { out.push(cur.trim()); cur = w; } else cur += ` ${w}`; }
-    if (cur.trim()) out.push(cur.trim());
-    return out;
-  }).filter(Boolean);
-  const total = parts.reduce((s, p) => s + p.length, 0) || 1;
-  let t = start;
-  return parts.map((p) => { const d = (p.length / total) * dur; const c = { a: t, b: t + d, text: p }; t += d; return c; });
-}
-/** Two balanced lines for long cues. */
-function wrap2(text: string, max = 46) {
-  if (text.length <= max) return [text];
-  const mid = text.length / 2; let best = -1;
-  for (let i = 0; i < text.length; i++) if (text[i] === ' ' && (best < 0 || Math.abs(i - mid) < Math.abs(best - mid))) best = i;
-  return best < 0 ? [text] : [text.slice(0, best), text.slice(best + 1)];
-}
-export const SUB_SIZE = { s: 28, m: 32, l: 40 } as const;
-/**
- * Subtitles as ASS: text centred at (960, y). For the boxed styles one translucent vector panel
- * is drawn behind all lines of a cue (Module 10 combiner style), instead of one box per line.
- */
-function assFile(all: { a: number; b: number; text: string }[], st: SubtitleStyle) {
-  const size = SUB_SIZE[st.size];
-  const text = st.box === 'light' ? '&H00592312' : '&H00FFFFFF';
-  const style = st.box === 'none' ? `${text},&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1` : `${text},&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,0,0`;
-  const panel = st.box === 'dark' ? '\\1c&H000000&\\1a&H4D&' : '\\1c&HFFFFFF&\\1a&H1A&';
-  const lines = all.flatMap((c) => {
-    const l = wrap2(c.text.replace(/[{}]/g, ''));
-    const y = l.length > 1 ? (st.y >= 540 ? st.y - Math.round(size * 0.62) : st.y + Math.round(size * 0.62)) : st.y;
-    const out: string[] = [];
-    if (st.box !== 'none') {
-      const w = Math.round(Math.min(1760, Math.max(...l.map((x) => x.length)) * size * 0.5 + 60));
-      const h = Math.round(l.length * size * 1.28 + 22);
-      out.push(`Dialogue: 0,${assTs(c.a)},${assTs(c.b)},Sub,,0,0,0,,{\\an7\\pos(${960 - Math.round(w / 2)},${y - Math.round(h / 2)})\\p1\\bord0\\shad0${panel}}m 0 0 l ${w} 0 ${w} ${h} 0 ${h}{\\p0}`);
-    }
-    out.push(`Dialogue: 1,${assTs(c.a)},${assTs(c.b)},Sub,,0,0,0,,{\\an5\\pos(960,${y})}${l.join('\\N')}`);
-    return out;
-  });
-  return `[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Sub,Segoe UI,${size},${style},5,60,60,0,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${lines.join('\n')}\n`;
-}
-
 /* -------------------------------- assemble -------------------------------- */
 
-async function probeDuration(file: string) {
-  const r = await run(ffmpegPath!, ['-hide_banner', '-i', file]).catch((e) => e);
-  const m = (String(r.stderr ?? '') + String(r.stdout ?? '')).match(/Duration: (\d+):(\d+):([\d.]+)/);
-  return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : 0;
-}
-/** Average colour of the picture's outer edge (hex RRGGBB), used as the slide background. */
-async function edgeColour(file: string): Promise<string> {
-  try {
-    const { stdout } = await run(ffmpegPath!, ['-v', 'error', '-i', file, '-vf', 'crop=iw:12:0:0,scale=1:1:flags=area', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { encoding: 'buffer', maxBuffer: 1 << 20 } as never) as unknown as { stdout: Buffer };
-    const b = Buffer.from(stdout);
-    return b.length >= 3 ? [b[0], b[1], b[2]].map((x) => x.toString(16).padStart(2, '0')).join('').toUpperCase() : 'F8F9FA';
-  } catch { return 'F8F9FA'; }
-}
-/** Small hosts (Render free: 512 MB) run out of memory with ffmpeg's default thread count; RACIKILMU_FFMPEG_THREADS caps it. */
 /**
- * Small hosts (Render free: 512 MB for everything) ran out of memory in the final pass: measured peak 578 MB for
- * ffmpeg alone at "medium" with default threads. Low-memory mode (RACIKILMU_LOW_MEMORY=1, or a thread count) uses one
- * decoding thread per input, one encoding thread, filter threads 1, a short look-ahead and one reference frame,
- * and "veryfast" instead of "medium" (similar file size): measured 238 MB for the same pass.
+ * Make the video on this server: write the designed pages, plan the render (server/render.ts), then draw and join it.
+ * The subtitle files (.vtt, .srt) are always written here, from the plan's cues; they are burned in only when chosen.
  */
-const LOW_MEM = ENV.RACIKILMU_LOW_MEMORY === '1';
-const FF_N = ENV.RACIKILMU_FFMPEG_THREADS ? String(Number(ENV.RACIKILMU_FFMPEG_THREADS) || 1) : LOW_MEM ? '1' : '';
-const FF_BENCH = ENV.RACIKILMU_FF_BENCH === '1'; // log each step's peak memory (diagnostics)
-export function ffArgs(args: string[]) {
-  if (!FF_N) return args;
-  const out: string[] = [];
-  const last = args.length - 1;
-  for (let i = 0; i < last; i++) { if (args[i] === '-i') out.push('-threads', FF_N); out.push(args[i]); }
-  if (LOW_MEM && out.includes('libx264')) {
-    const p = out.indexOf('-preset'); if (p >= 0 && out[p + 1] === 'medium') out[p + 1] = 'veryfast';
-    if (!out.includes('-x264-params')) out.push('-x264-params', 'rc-lookahead=10:ref=1:sync-lookahead=0');
-  }
-  // filter threads are global options (first); the encoder's -threads is an output option (just before the output file)
-  return ['-filter_threads', FF_N, '-filter_complex_threads', FF_N, ...out, '-threads', FF_N, args[last]];
-}
-const ff = async (args: string[], cwd: string) => {
-  const r = await run(ffmpegPath!, ['-y', ...(FF_BENCH ? ['-v', 'info', '-nostats', '-benchmark'] : ['-v', 'error']), ...ffArgs(args)], { cwd, maxBuffer: 1 << 26 });
-  if (FF_BENCH) console.log(`[ffmpeg] peak ${Math.round(Number(String(r.stderr).match(/maxrss=(\d+)kB/)?.[1] ?? 0) / 1024)} MB · ${String(args[args.length - 1]).split(/[\\/]/).pop()}`);
-  return r;
-};
-
 export async function assemble(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
-  if (!ffmpegPath) throw new Error('ffmpeg is not available');
+  if (!ffmpegAvailable()) throw new Error('ffmpeg is not available');
   const style = styleOf(doc, v);
   const dir = dirOf(doc, v); const tmp = join(dir, 'build'); mkdirSync(tmp, { recursive: true });
-  const noVoice = v.slides.filter((s) => !existsSync(join(dir, `voice_${nn(s.n)}.mp3`)));
-  if (noVoice.length) throw new Error(`Slides ${noVoice.map((s) => s.n).join(', ')} have no voice yet. Make the video again.`);
-  if (style.mode === 'image') {
-    const noImg = v.slides.filter((s) => s.block !== 'case' && !existsSync(join(dir, `slide_${nn(s.n)}.png`)));
-    if (noImg.length) throw new Error(`Slides ${noImg.map((s) => s.n).join(', ')} have no picture yet. Make the video again.`);
-  }
-
-  // 1. timeline: every slide lasts its speech plus a short pause, in whole frames
-  let t = 0;
-  const tl = v.slides.map((s) => { const frames = Math.round(slideDur(s) * FPS); const seg = { s, start: t, frames, dur: frames / FPS }; t += seg.dur; return seg; });
-  const total = t;
-
-  // 2. one silent picture segment per slide
-  const segList: string[] = [];
-  let cap: Capture | null = null;
-  try {
-    const htmlSlide = (x: Slide) => style.mode === 'html' || x.block === 'case';
-    if (v.slides.some(htmlSlide)) writeHtml(doc, v);
-    for (const { s, frames, dur } of tl) {
-      const seg = join(tmp, `seg_${nn(s.n)}.mp4`);
-      const side = sideOf(s, style);
-      if (htmlSlide(s)) {
-        ctl.note(`Drawing slide ${s.n} of ${v.slides.length}`);
-        const page = join(dir, 'html', `slide_${nn(s.n)}.html`);
-        // in low-memory mode the browser starts per slide, with the 3D engine only for slides that draw 3D
-        if (!cap) { cap = new Capture({ webgl: LOW_MEM ? needsWebgl(page) : true }); await cap.open(); }
-        const list = await captureSlide(cap, page, join(tmp, `frames_${nn(s.n)}`), dur);
-        if (FF_BENCH) console.log(`[capture] slide ${s.n}: browser ${treeRssMb(cap.pid) || '?'} MB after drawing${LOW_MEM ? (needsWebgl(page) ? ' (3D)' : ' (no 3D engine)') : ''}`);
-        // small hosts (512 MB): the browser and the encoder together ran out of memory, so the browser closes
-        // before each slide is encoded and opens again for the next one (a few seconds slower per slide)
-        if (LOW_MEM) { await cap.shut(); cap = null; }
-        await ff(['-f', 'concat', '-safe', '0', '-i', list, '-vf', `fps=${FPS},scale=1920:1080,tpad=stop_mode=clone:stop_duration=2,format=yuv420p`, '-frames:v', String(frames), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17', '-an', seg], tmp);
-        rmSync(join(tmp, `frames_${nn(s.n)}`), { recursive: true, force: true });
-      } else {
-        ctl.note(`Placing slide ${s.n} of ${v.slides.length}`);
-        const { x, y, w, h } = pictureBox(side, style.subtitles);
-        // fill the frame with the picture's own edge colour so the picture has no visible border
-        const bg = await edgeColour(join(dir, `slide_${nn(s.n)}.png`));
-        await ff(['-f', 'lavfi', '-i', `color=c=0x${bg}:s=1920x1080:r=${FPS}`, '-loop', '1', '-framerate', String(FPS), '-i', join(dir, `slide_${nn(s.n)}.png`),
-          '-filter_complex', `[1:v]scale=${w}:${h}:flags=lanczos[img];[0:v][img]overlay=${x}:${y}:shortest=1,format=yuv420p`,
-          '-frames:v', String(frames), '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '17', '-tune', 'stillimage', '-an', seg], tmp);
-      }
-      segList.push(`file '${seg.replace(/\\/g, '/')}'`);
-    }
-  } finally { await cap?.shut(); }
-  writeFileSync(join(tmp, 'segments.txt'), segList.join('\n'));
-  await ff(['-f', 'concat', '-safe', '0', '-i', 'segments.txt', '-c', 'copy', 'base.mp4'], tmp);
-
-  // 3. narration: each slide's voice padded to its slide length
-  ctl.note('Joining the voice');
-  const aIn = tl.flatMap(({ s }) => ['-i', join(dir, `voice_${nn(s.n)}.mp3`)]);
-  const aF = tl.map(({ dur }, i) => `[${i}:a]aresample=44100,aformat=channel_layouts=mono,apad,atrim=0:${dur.toFixed(3)},asetpts=PTS-STARTPTS[a${i}]`).join(';');
-  await ff([...aIn, '-filter_complex', `${aF};${tl.map((_, i) => `[a${i}]`).join('')}concat=n=${tl.length}:v=0:a=1[a]`, '-map', '[a]', '-c:a', 'pcm_s16le', 'narration.wav'], tmp);
-
-  // 4. subtitles (always as files; burned in when chosen)
-  const all = tl.flatMap(({ s, start }) => cues(s.subtitle ?? s.narration, start + 0.1, Math.max(0.5, (s.audioSec || estSec(s)) - 0.1)));
-  writeFileSync(join(dir, `${v.id}.vtt`), `WEBVTT\n\n${all.map((c, i) => `${i + 1}\n${ts(c.a, '.')} --> ${ts(c.b, '.')}\n${c.text}`).join('\n\n')}\n`);
-  writeFileSync(join(dir, `${v.id}.srt`), `${all.map((c, i) => `${i + 1}\n${ts(c.a, ',')} --> ${ts(c.b, ',')}\n${c.text}`).join('\n\n')}\n`);
-  writeFileSync(join(tmp, 'subs.ass'), assFile(all, style.subtitles));
-
-  // 5. master pass: presenter loops, logos, subtitles, outro
-  ctl.note('Adding the presenter, logos and subtitles');
-  const inputs: string[] = ['-i', 'base.mp4', '-i', 'narration.wav'];
-  const fl: string[] = []; let prev = '0:v'; let idx = 2;
-  if (style.presenter !== 'none') {
-    const groups = new Map<string, typeof tl>();
-    for (const seg of tl) { const a = seg.s.avatar; if (!a || a.side === 'none') continue; const k = `${a.pose}|${a.frame}`; groups.set(k, [...(groups.get(k) ?? []), seg]); }
-    let g = 0;
-    for (const [k, segs] of groups) {
-      const [pose, frame] = k.split('|') as [string, 'waist' | 'bust'];
-      const { presenter, loop } = await ensurePose(style.presenter, pose);
-      inputs.push('-stream_loop', '-1', '-i', loop);
-      const fr = FRAMES[frame];
-      fl.push(`[${idx}:v]${keyFilter(presenter)},${fr.filter},format=yuva420p,split=${segs.length}${segs.map((_, i) => `[p${g}_${i}]`).join('')}`);
-      segs.forEach((seg, i) => {
-        const pos = fr[seg.s.avatar!.side as 'left' | 'right'];
-        fl.push(`[${prev}][p${g}_${i}]overlay=x=${pos.x}:y=${pos.y}:shortest=1:enable='between(t,${seg.start.toFixed(3)},${(seg.start + seg.dur - 0.001).toFixed(3)})'[o${g}_${i}]`);
-        prev = `o${g}_${i}`;
-      });
-      idx += 1; g += 1;
-    }
-  }
-  const assets = [...(await builtInAssets()), ...(doc.assets ?? [])];
-  const titles = tl.filter((x) => x.s.kind === 'title');
-  for (const [i, o] of style.overlays.entries()) {
-    const a = assets.find((x) => x.id === o.assetId); if (!a) continue;
-    const file = a.builtIn ? join(LIB_DIR, 'assets', `${a.id}.png`) : join(filesDir(doc.id), 'assets', a.url.split('/').pop()!.split('?')[0]);
-    if (!existsSync(file)) continue;
-    inputs.push('-loop', '1', '-i', file);
-    const en = o.hideOnTitle && titles.length ? `:enable='not(${titles.map((x) => `between(t,${x.start.toFixed(3)},${(x.start + x.dur).toFixed(3)})`).join('+')})'` : '';
-    fl.push(`[${idx}:v]scale=${Math.round(o.w / 2) * 2}:-2:flags=lanczos,format=rgba,colorchannelmixer=aa=${Math.max(0, Math.min(1, o.opacity)).toFixed(2)}[lg${i}]`);
-    fl.push(`[${prev}][lg${i}]overlay=x=${Math.round(o.x)}:y=${Math.round(o.y)}:shortest=1${en}[ol${i}]`);
-    prev = `ol${i}`; idx += 1;
-  }
-  const fontsDir = process.platform === 'win32' ? ":fontsdir='C\\:/Windows/Fonts'" : '';
-  fl.push(`[${prev}]trim=0:${total.toFixed(3)},setpts=PTS-STARTPTS${style.subtitles.burnIn ? `,ass=subs.ass${fontsDir}` : ''},format=yuv420p,setsar=1[lv]`);
-  fl.push(`[1:a]aresample=48000,pan=stereo|c0=c0|c1=c0,atrim=0:${total.toFixed(3)},asetpts=PTS-STARTPTS[la]`);
-  let outro = 0;
-  if (style.outro && existsSync(OUTRO_SRC())) {
-    outro = await probeDuration(OUTRO_SRC());
-    inputs.push('-i', OUTRO_SRC(), '-f', 'lavfi', '-t', outro.toFixed(3), '-i', 'anullsrc=r=48000:cl=stereo');
-    fl.push(`[${idx}:v]scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=0xF8F9FA,fps=${FPS},format=yuv420p,setsar=1[ov]`);
-    fl.push(`[${idx + 1}:a]asetpts=PTS-STARTPTS[oa]`);
-    fl.push('[lv][la][ov][oa]concat=n=2:v=1:a=1[v][a]');
-  } else fl.push('[lv]null[v];[la]anull[a]');
-  writeFileSync(join(tmp, 'filter.txt'), fl.join(';\n'));
-  await ff([...inputs, '-filter_complex_script', 'filter.txt', '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'medium', '-crf', '19', '-pix_fmt', 'yuv420p', '-r', String(FPS),
-    '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-movflags', '+faststart', join(dir, `${v.id}.mp4`)], tmp);
-
-  for (const { s } of tl) rmSync(join(tmp, `seg_${nn(s.n)}.mp4`), { force: true });
-  v.durationSec = Math.round((total + outro) * 10) / 10;
+  checkRenderInputs(doc, v, style);
+  if (v.slides.some((x) => style.mode === 'html' || x.block === 'case')) writeHtml(doc, v);
+  const { plan, local } = await planRender(doc, v, style);
+  writeFileSync(join(dir, `${v.id}.vtt`), vttText(plan.cues));
+  writeFileSync(join(dir, `${v.id}.srt`), srtText(plan.cues));
+  await renderWithFfmpeg(plan, { path: (f) => local.get(f.name)!, work: tmp, out: join(dir, `${v.id}.mp4`) }, ctl);
+  v.durationSec = Math.round((plan.total + (plan.outro?.dur ?? 0)) * 10) / 10;
   v.videoUrl = `${fileUrl(doc.id, `videos/${v.id}/${v.id}.mp4`)}?t=${Date.now()}`;
   v.vttUrl = `${fileUrl(doc.id, `videos/${v.id}/${v.id}.vtt`)}?t=${Date.now()}`;
   v.built = { mode: style.mode, voiceId: voiceSpec(style.voice).id, presenter: style.presenter, at: new Date().toISOString() };

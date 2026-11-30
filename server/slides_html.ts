@@ -12,6 +12,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { contentBox, defaultLayout, itemsOf } from '../shared/video.ts';
+import { frameHolds, frameTimes } from '../shared/render.ts';
 export { contentBox, defaultLayout, itemsOf };
 import { APP_DIR, ENV, sleep } from './util.ts';
 
@@ -155,30 +156,30 @@ export class Capture {
   }
 }
 
-/**
- * Photograph one slide: full frame rate only while something moves (0.5 s after each reveal),
- * one held frame in between. Returns an ffmpeg concat list (images with durations).
- */
-export async function captureSlide(cap: Capture, pageFile: string, outDir: string, dur: number): Promise<string> {
-  mkdirSync(outDir, { recursive: true });
-  await cap.load(`file:///${pageFile.replace(/\\/g, '/')}`);
-  const ats: number[] = await cap.eval("[...new Set([...document.querySelectorAll('[data-at]')].map(e=>Math.round(+e.dataset.at*100)/100))].filter(x=>isFinite(x)).sort((a,b)=>a-b)");
+/** What the live page says about its motion: reveal times and whether it moves all the time (a check on the plan). */
+export async function pageMotion(cap: Capture): Promise<{ reveals: number[]; continuous: boolean }> {
+  const reveals: number[] = await cap.eval("[...new Set([...document.querySelectorAll('[data-at]')].map(e=>Math.round(+e.dataset.at*100)/100))].filter(x=>isFinite(x)).sort((a,b)=>a-b)");
   // 3D worlds move continuously: photograph every frame
   const continuous: boolean = await cap.eval("typeof window.__world==='function'");
-  const fps = 25; const step = 1 / fps; const times: number[] = [];
-  let t = 0;
-  for (const at of [...ats.filter((x) => x < dur), dur]) {
-    if (at > t) { times.push(t); t = at; }                                   // hold until the next change
-    const end = continuous ? dur : Math.min(dur, at + 1.25);
-    for (; t < end - 1e-6; t += step) times.push(Math.round(t * 1000) / 1000); // animate
-  }
-  if (!times.length || times[times.length - 1] < dur - 1e-6) times.push(Math.min(t, dur - step));
+  return { reveals, continuous };
+}
+
+/**
+ * Photograph one slide: full frame rate only while something moves (1.25 s after each reveal),
+ * one held frame in between. Returns an ffmpeg concat list (images with durations).
+ * The reveal times come from the render plan; without them they are read from the page.
+ */
+export async function captureSlide(cap: Capture, pageFile: string, outDir: string, dur: number, motion?: { reveals: number[]; continuous: boolean }): Promise<string> {
+  mkdirSync(outDir, { recursive: true });
+  await cap.load(`file:///${pageFile.replace(/\\/g, '/')}`);
+  const { reveals, continuous } = motion ?? await pageMotion(cap);
+  const times = frameTimes(reveals, continuous, dur);
+  const holds = frameHolds(times, dur);
   const lines: string[] = [];
   for (let i = 0; i < times.length; i++) {
     const f = join(outDir, `f${String(i).padStart(4, '0')}.jpg`);
     writeFileSync(f, await cap.shot(times[i]));
-    const d = (i + 1 < times.length ? times[i + 1] : dur) - times[i];
-    lines.push(`file '${f.replace(/\\/g, '/')}'`, `duration ${Math.max(step, d).toFixed(3)}`);
+    lines.push(`file '${f.replace(/\\/g, '/')}'`, `duration ${holds[i]}`);
   }
   lines.push(`file '${join(outDir, `f${String(times.length - 1).padStart(4, '0')}.jpg`).replace(/\\/g, '/')}'`);
   const list = join(outDir, 'frames.txt'); writeFileSync(list, lines.join('\n'));

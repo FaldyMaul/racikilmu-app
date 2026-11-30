@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spike: make a video in this browser</title>
+<style>
+  body { font: 15px/1.45 system-ui, 'Segoe UI', sans-serif; margin: 24px; color: #1b2433; background: #f6f7f9; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.note { margin: 0 0 16px; color: #5a6578; max-width: 70ch; }
+  #preview { width: 960px; height: 540px; background: #000; display: block; border-radius: 6px; }
+  #bar { width: 960px; height: 8px; background: #dde2ea; border-radius: 4px; margin: 10px 0; overflow: hidden; }
+  #bar i { display: block; height: 100%; width: 0; background: #2457c5; }
+  #log { width: 960px; height: 260px; overflow: auto; background: #fff; border: 1px solid #dde2ea; border-radius: 6px; padding: 8px 10px; font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; }
+  button { font: inherit; padding: 6px 14px; margin-right: 8px; }
+  #stage { position: fixed; left: -30000px; top: 0; width: 1920px; height: 1080px; border: 0; }
+</style>
+</head>
+<body>
+  <h1>Spike: make a video in this browser</h1>
+  <p class="note">Throw-away test page for docs/LOCAL_RENDER_SPEC.md phase 2. Not linked from the app. It reads the video's render plan, draws every frame here, encodes an MP4 with the browser's own encoder and offers it as a download. No paid call is made.</p>
+  <div><button id="go">Start</button><a id="dl" hidden>Download the MP4</a></div>
+  <div id="bar"><i></i></div>
+  <canvas id="preview" width="1920" height="1080"></canvas>
+  <div id="log"></div>
+  <iframe id="stage" title="slide page"></iframe>
+  <script type="module" src="./main.ts"></script>
+</body>
+</html>
