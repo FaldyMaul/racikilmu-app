@@ -44,6 +44,9 @@ The rail shows what each course has spent on AI so far.
 
 ## Hosted test copy
 
+- **Oracle Cloud Always Free VM (makes videos):** `deploy/oracle/` (Docker + Caddy HTTPS, data on the VM disk,
+  updates from `main` every 5 minutes). Steps in `deploy/oracle/README.md`; one command on the VM:
+  `curl -fsSL https://raw.githubusercontent.com/FaldyMaul/racikilmu-app/main/deploy/oracle/setup.sh | sudo bash`
 - **Render (free):** `render.yaml` + `Dockerfile`. Create it once from
   https://dashboard.render.com/blueprint/new?repo=https://github.com/FaldyMaul/racikilmu-app and enter the keys
   when asked. Every push to `main` redeploys. 512 MB RAM: video rendering may run out of memory.

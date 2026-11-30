@@ -1,0 +1,48 @@
+# RacikIlmu on one VM (Oracle Cloud Always Free, or any Linux server with Docker).
+# app:   the RacikIlmu server built from ../../Dockerfile, data on the VM's own disk (/opt/racikilmu/data).
+# caddy: HTTPS in front of it, with a free certificate for SITE_ADDRESS.
+# Keys come from /opt/racikilmu/app.env (root-only, written by setup.sh). They are never in the repo.
+name: racikilmu
+
+services:
+  app:
+    build:
+      context: ../..
+    restart: unless-stopped
+    env_file: /opt/racikilmu/app.env
+    environment:
+      RACIKILMU_DATA: /data
+      RACIKILMU_DURABLE_DISK: "1"
+      # a big machine: switch off the 512 MB settings the Dockerfile sets for Render free
+      RACIKILMU_LOW_MEMORY: "0"
+      RACIKILMU_FFMPEG_THREADS: ""
+      RACIKILMU_MAX_FILE_MB: "300"
+      RACIKILMU_MAX_UPLOAD_MB: "1500"
+    volumes:
+      - /opt/racikilmu/data:/data
+    shm_size: "1gb"
+    expose:
+      - "7860"
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+    env_file: /opt/racikilmu/site.env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+volumes:
+  caddy_data:
+  caddy_config:
