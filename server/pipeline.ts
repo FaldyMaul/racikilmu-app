@@ -3,7 +3,10 @@
  * through fal (openrouter/router), validates the answer, and writes the result
  * onto the course document. Prompts are compact versions of guide/prompts/*.md.
  */
-import type { Bloom, Check, Choice, Competency, ContentWeek, CourseDoc, FinalBranch, FinalKind, Finding, Item, ItemType, Question, Week } from '../shared/course.ts';
+import type { Bloom, Check, Choice, Competency, ContentWeek, CourseDoc, FinalKind, Finding, Item, ItemType, Week } from '../shared/course.ts';
+import type { QuizSettings } from '../shared/course.ts';
+import { balanceKeys, cleanSettings, quizChecks } from '../shared/quiz.ts';
+import { reviewQuestions, weekMaterial, writeQuestions } from './quiz.ts';
 import { citeable } from '../shared/course.ts';
 import { LAYOUT_GROUPS, PALETTES, SYSTEMS } from '../shared/themes.ts';
 import { ICONS } from './slides_html.ts';
@@ -32,7 +35,7 @@ export function system(doc: CourseDoc, role: string) {
   ].join('\n');
 }
 
-const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[…shortened…]` : s);
+export const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[…shortened…]` : s);
 
 export function curriculumText(doc: CourseDoc, max = 70_000) {
   return cut(doc.sources.filter((s) => s.role === 'curriculum' && s.status === 'ready').map((s) => `### ${s.title}\n${sourceText(doc, s.id)}`).join('\n\n'), max);
@@ -68,7 +71,7 @@ export function weekSection(doc: CourseDoc, week: number, max = 14_000) {
   return cut(merged.map(([a, b]) => text.slice(a, b)).join('\n…\n') || text.slice(0, 6000), max);
 }
 
-const competencyName = (doc: CourseDoc, id: string) => {
+export const competencyName = (doc: CourseDoc, id: string) => {
   for (const c of doc.design?.competencies ?? []) { if (c.id === id) return c.title; const s = c.subs.find((x) => x.id === id); if (s) return s.title; }
   return id;
 };
@@ -549,94 +552,31 @@ export function contentChecks(doc: CourseDoc, week: number): Check[] {
 
 /* ================================ 7. quizzes ================================ */
 
-export async function generateQuiz(doc: CourseDoc, week: number, ctl: JobCtl) {
+/**
+ * Write a week's quiz (round 9): the lecturer's number of questions, difficulty mix and types (settings), their notes,
+ * the quality rules of guide 05_1, keys spread over A-D, then an independent review that re-solves every question.
+ */
+export async function generateQuiz(doc: CourseDoc, week: number, ctl: JobCtl, settings?: QuizSettings, notes?: string) {
   const w = doc.outline?.weeks.find((x) => x.week === week);
   if (!w) throw new Error('This week is not in the outline.');
   const quiz = doc.quizzes[week] ?? { state: 'GENERATING', questions: [] };
   quiz.state = 'GENERATING'; quiz.error = undefined; doc.quizzes[week] = quiz;
-  const cw = doc.content[week];
-  const material = cw ? Object.entries(cw.items).filter(([k]) => ['reading_material', 'glossary'].includes(w.items.find((i) => i.key === k)?.type ?? '')).map(([, v]) => cut(v.markdown, 9000)).join('\n\n') : weekSection(doc, week);
+  quiz.settings = cleanSettings(settings ?? quiz.settings ?? doc.quizDefaults);
+  const material = weekMaterial(doc, week);
+  const bank = { title: `the week ${week} quiz ("${w.title}")`, material, competencies: w.competencies, idPrefix: `Q${week}.`, settings: quiz.settings };
   ctl.step(1);
-  const j = await llmJson<{ questions: any[] }>(doc, {
-    system: system(doc, 'the assessment designer (Asesor)'),
-    prompt: `Write the week ${week} quiz ("${w.title}"): 10 questions marked automatically.
-Mix: 6 "mc" (one correct of 4 options), 2 "tf" (options "Benar"/"Salah"), 2 "multi" (4 options, 2 correct). Difficulty: 4 easy, 4 medium, 2 hard.
-Each question tests one of these competency parts: ${w.competencies.map((c) => `${c} ${competencyName(doc, c)}`).join('; ')}.
-Use scenarios from the materials. Explanations must not mention option letters. Distractors must be plausible.
-Return JSON: {"questions": [{"type": "mc", "difficulty": "easy", "bloom": "Understand", "competency": "C1.1", "text": "...", "options": [{"text": "...", "correct": true}], "explanation": "why the answer is right"}]}
-
-MATERIALS:
-${cut(material, 16_000)}`,
-    maxTokens: 7000, temperature: 0.4,
-  }, (v) => (!Array.isArray(v?.questions) || v.questions.length < 8 ? 'need 10 questions' : null));
+  const qs = await writeQuestions(doc, bank, notes);
+  balanceKeys(qs);
   ctl.step(2);
-  quiz.questions = j.questions.slice(0, 10).map((q: any, i: number): Question => {
-    const type: Question['type'] = q.type === 'tf' ? 'tf' : q.type === 'multi' ? 'multi' : 'mc';
-    let options = (q.options ?? []).map((o: any, k: number) => ({ id: String.fromCharCode(65 + k), text: String(o.text ?? o), correct: Boolean(o.correct) }));
-    if (type === 'tf') options = options.slice(0, 2);
-    return { id: `Q${week}.${i + 1}`, type, difficulty: ['easy', 'medium', 'hard'].includes(q.difficulty) ? q.difficulty : 'medium', bloom: asBloom(q.bloom), competency: w.competencies.includes(q.competency) ? q.competency : w.competencies[0], text: q.text, options, explanation: q.explanation ?? '' };
-  });
-  balanceKeys(quiz.questions);
-  quiz.checks = quizChecks(quiz.questions);
-  quiz.state = 'IN_REVIEW';
+  await reviewQuestions(doc, qs, material).catch(() => undefined); // the review is extra: the quiz is kept without it
+  quiz.questions = qs; quiz.checks = quizChecks(qs, quiz.settings); quiz.state = 'IN_REVIEW'; quiz.approvedAt = undefined;
 }
-
-/** Move correct answers so no letter is correct much more often than others. */
-function balanceKeys(qs: Question[]) {
-  const mc = qs.filter((q) => q.type === 'mc' && q.options.length === 4 && q.options.filter((o) => o.correct).length === 1);
-  mc.forEach((q, i) => {
-    const target = i % 4;
-    const cur = q.options.findIndex((o) => o.correct);
-    if (cur === target) return;
-    const opts = [...q.options];
-    [opts[cur], opts[target]] = [opts[target], opts[cur]];
-    q.options = opts.map((o, k) => ({ ...o, id: String.fromCharCode(65 + k) }));
-  });
-}
-
-export function quizChecks(qs: Question[]): Check[] {
-  const badKey = qs.filter((q) => (q.type === 'multi' ? q.options.filter((o) => o.correct).length < 2 : q.options.filter((o) => o.correct).length !== 1));
-  const letters = qs.filter((q) => /\b(option|opsi|pilihan|jawaban)\s+[A-D]\b/i.test(q.explanation));
-  const counts: Record<string, number> = {};
-  qs.filter((q) => q.type === 'mc').forEach((q) => { const k = q.options.find((o) => o.correct)?.id ?? '?'; counts[k] = (counts[k] ?? 0) + 1; });
-  const max = Math.max(0, ...Object.values(counts));
-  const mcN = qs.filter((q) => q.type === 'mc').length;
-  const diff = (d: string) => qs.filter((q) => q.difficulty === d).length;
-  return [
-    { id: 'keys', name: 'Every question has a valid answer key', what: 'One correct answer (two or more for "choose all").', ok: !badKey.length, level: badKey.length ? 'fix' : 'ok', detail: badKey.length ? `${badKey.length} question(s) need fixing` : 'All keys valid', itemKeys: badKey.map((q) => q.id) },
-    { id: 'spread', name: 'Correct answers are spread evenly', what: 'No letter is correct much more often than the others.', ok: max <= Math.ceil(mcN / 2), level: max <= Math.ceil(mcN / 2) ? 'ok' : 'check', detail: Object.entries(counts).sort().map(([k, v]) => `${k}: ${v}`).join(', ') },
-    { id: 'letters', name: 'Explanations do not name option letters', what: 'So the platform can shuffle options.', ok: !letters.length, level: letters.length ? 'check' : 'ok', detail: letters.length ? `${letters.length} explanation(s) mention a letter` : 'None do', itemKeys: letters.map((q) => q.id) },
-    { id: 'mix', name: 'Easy, medium and hard questions', what: 'Roughly 4 easy, 4 medium, 2 hard.', ok: diff('hard') >= 1 && diff('easy') >= 2, level: diff('hard') >= 1 && diff('easy') >= 2 ? 'ok' : 'check', detail: `${diff('easy')} easy, ${diff('medium')} medium, ${diff('hard')} hard` },
-  ];
-}
+export { quizChecks };
 
 /* ============================ 7b. final assessment ============================ */
 
-export async function generateFinalBranch(doc: CourseDoc, b: FinalBranch) {
-  const comps = doc.design?.competencies ?? [];
-  const weeksText = (doc.outline?.weeks ?? []).filter((w) => !w.finalWeek).map((w) => `Week ${w.week}: ${w.title} — ${w.question}`).join('\n');
-  const j = await llmJson<{ markdown: string; rubric: { criterion: string; weight: number; levels: string[] }[]; competencies: string[]; outcomes?: string[] }>(doc, {
-    system: system(doc, 'the assessment designer (Asesor)'),
-    prompt: `Create the "${b.label}" part of the week ${doc.weeksCount} final assessment, worth ${b.points} of 100 points. It must use only what weeks 1-${doc.weeksCount - 1} taught (no new lessons).${b.format ? `
-FORMAT chosen by the lecturer: ${b.format}. Build the task, the hand-in and the rubric for this format.` : ''}${b.notes ? `
-THE LECTURER'S NOTES (follow them): ${cut(b.notes, 1000)}` : ''}
-Return JSON: {"markdown": "the student brief in Markdown: purpose, the task, what to hand in, time and format, academic honesty, how it is marked", "rubric": [{"criterion": "...", "weight": 25, "levels": ["Excellent: …", "Good: …", "Adequate: …", "Needs work: …"]}], "competencies": ["C1", "C2"], "outcomes": ["2-3 measurable outcomes in the student language, each starting with a verb"]}
-Rubric weights add up to 100. "competencies" lists the competency area ids (${comps.map((c) => `${c.id} ${c.title}`).join('; ')}) this part really assesses.
-
-WEEKS:
-${weeksText}
-
-SOURCES — curriculum document (assessment parts):
-${cut(curriculumText(doc, 200_000).split(/asesmen|assessment|capstone|ujian/i).slice(1).join(' … ').slice(0, 14_000) || curriculumText(doc, 14_000), 14_000)}`,
-    maxTokens: 6000, temperature: 0.4,
-  }, (v) => (typeof v?.markdown !== 'string' || !Array.isArray(v?.rubric) ? 'markdown and rubric are required' : null));
-  b.markdown = j.markdown;
-  b.rubric = j.rubric.map((r) => ({ criterion: r.criterion, weight: Number(r.weight) || 0, levels: (r.levels ?? []).slice(0, 4) }));
-  b.competencies = (j.competencies ?? []).filter((c) => comps.some((x) => x.id === c));
-  b.outcomes = (j.outcomes ?? []).filter((o) => typeof o === 'string' && o.trim()).slice(0, 3);
-  b.state = 'IN_REVIEW';
-  syncFinalWeek(doc);
-}
+// the parts are created in server/final.ts (shaped after the Modules 7-11 week-8 outputs)
+export { finalChecks, generateFinalBranch, isQuizFormat } from './final.ts';
 
 /** Keep the week-8 outline items in step with the final-assessment parts (titles, competencies, outcomes, points). */
 export function syncFinalWeek(doc: CourseDoc) {

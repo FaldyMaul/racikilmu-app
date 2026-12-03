@@ -18,6 +18,20 @@ export const NOTE_EXAMPLES: Record<string, string[]> = {
     'Students should be able to pitch to investors by the end of the course.',
     'Avoid advanced finance formulas: this is an introductory course.',
   ],
+  quiz: [
+    'Use the coffee-shop case from the reading in the scenario questions.',
+    'At least half of the questions need a small calculation with Rupiah.',
+    'Wrong options should be the mistakes my students really make, e.g. mixing up profit and cash.',
+    'No questions about the history or the names of authors.',
+    'Keep every question under 60 words: students take it on their phones.',
+  ],
+  final: [
+    'Base the case on a real Indonesian company from my references, with its numbers and pages.',
+    'Teams of 3; each student also answers one individual question.',
+    'The interview asks about the numbers in their own capstone project.',
+    'Students may use AI tools for research but must say where and how.',
+    'Keep the student brief under two pages.',
+  ],
   content: [
     'Write for first-year students: short paragraphs, explain every new term.',
     'Use the coffee-shop case from week 1 as the running example.',

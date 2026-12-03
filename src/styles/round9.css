@@ -1,0 +1,63 @@
+/* Round 9: step 7, editable quizzes and the final assessment with every part shown */
+
+/* quiz settings window */
+.mix { border: 0; padding: 0; margin: 0; display: grid; gap: 0.375rem; }
+.mix legend { margin-bottom: 0.375rem; }
+.mix-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.625rem; }
+.mix-cell { display: grid; gap: 0.25rem; padding: 0.625rem 0.75rem; border-radius: var(--r-md); border: 1px solid var(--c-line); background: var(--c-surface); font-size: 0.8125rem; }
+.mix-cell > span:first-child { font-weight: 700; color: var(--c-ink); }
+.mix-cell input { width: 4.5rem; min-height: 2rem; }
+.mix-cell em { font-style: normal; color: var(--c-text-2); font-size: 0.75rem; }
+
+/* question card */
+.question[data-flag] { box-shadow: inset 3px 0 0 var(--c-warning, #D97706); }
+.q-top .spacer { flex: 1; }
+.q-flags { display: grid; grid-template-columns: 1.125rem minmax(0, 1fr); gap: 0.5rem; margin: 0.25rem 0 0.5rem; padding: 0.5rem 0.75rem; border-radius: var(--r-sm, 0.5rem); background: #FFF7ED; color: #7C2D12; font-size: 0.8125rem; }
+.q-flags svg { width: 1.125rem; height: 1.125rem; color: #C2410C; margin-top: 0.0625rem; }
+.q-flags ul { margin: 0; padding-left: 1rem; display: grid; gap: 0.125rem; }
+.opt-why { display: block; margin-top: 0.25rem; font-size: 0.8125rem; color: var(--c-text-2); }
+.q-ai { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-top: 0.625rem; padding-top: 0.625rem; border-top: 1px dashed var(--c-line); }
+.q-ai .input { flex: 1 1 18rem; }
+
+/* question editor */
+.q-edit { display: grid; gap: 0.75rem; }
+.opt-edit { list-style: none; margin: 0.25rem 0 0; padding: 0; display: grid; gap: 0.5rem; }
+.opt-edit li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.5rem; align-items: start; }
+.opt-right { display: flex; align-items: center; gap: 0.375rem; padding-top: 0.5rem; cursor: pointer; }
+.opt-right input { width: 1.0625rem; height: 1.0625rem; accent-color: var(--c-success, #15803D); }
+.field-hint.warn { display: flex; gap: 0.375rem; align-items: center; color: #9A3412; }
+.field-hint.warn svg { width: 1rem; height: 1rem; flex: none; }
+
+/* add a question */
+.q-add { display: grid; gap: 0.625rem; }
+.q-add > strong { display: flex; align-items: center; gap: 0.375rem; }
+.q-add > strong svg { width: 1.125rem; height: 1.125rem; }
+.q-add .grow { flex: 1 1 16rem; }
+
+/* final assessment: every part on the page */
+.part-jump { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 0.875rem; position: sticky; top: 0.5rem; z-index: 2; padding: 0.5rem; border-radius: var(--r-md); background: color-mix(in srgb, var(--c-bg, #F8F9FA) 88%, transparent); backdrop-filter: blur(6px); }
+.part-jump-a { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.375rem 0.75rem; border-radius: 999px; border: 1.5px solid var(--c-line); background: var(--c-surface); color: var(--c-ink); text-decoration: none; font-size: 0.8125rem; font-weight: 600; }
+.part-jump-a:hover { border-color: var(--c-primary); }
+.part-jump-a svg { width: 1rem; height: 1rem; color: var(--c-accent-text, #C2410C); }
+.part-jump-a em { font-style: normal; color: var(--c-text-2); font-weight: 500; }
+.final-part { padding: 1rem 1.125rem 1.125rem; display: grid; gap: 0.75rem; scroll-margin-top: 4.5rem; }
+.fp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.625rem; }
+.fp-head h3 { margin: 0; font-size: 1.0625rem; }
+.fp-head p { margin: 0.125rem 0 0; font-size: 0.8125rem; }
+.fp-tabs { display: flex; flex-wrap: wrap; gap: 0.25rem; border-bottom: 1px solid var(--c-line); }
+.fp-tab { display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.5rem 0.75rem; border: 0; border-bottom: 2.5px solid transparent; background: none; color: var(--c-text-2); font-weight: 600; font-size: 0.875rem; cursor: pointer; margin-bottom: -1px; }
+.fp-tab svg { width: 1rem; height: 1rem; }
+.fp-tab[aria-selected='true'] { color: var(--c-ink); border-bottom-color: var(--c-primary); }
+.fp-tab .chip--sm, .chip--sm { font-size: 0.6875rem; padding: 0 0.375rem; min-height: 1.125rem; }
+.fp-body { min-width: 0; }
+.md-edit { font-family: ui-monospace, 'Cascadia Code', Consolas, monospace; font-size: 0.8125rem; line-height: 1.5; min-height: 22rem; }
+.rubric-edit td { vertical-align: top; }
+.rubric-edit .textarea { min-width: 9rem; font-size: 0.8125rem; }
+.note-ex { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+.note-ex .chip { font-size: 0.75rem; }
+.note-ex .chip svg { width: 0.75rem; height: 0.75rem; }
+
+@media (max-width: 760px) {
+  .mix-row { grid-template-columns: 1fr; }
+  .opt-edit li { grid-template-columns: auto minmax(0, 1fr); }
+}

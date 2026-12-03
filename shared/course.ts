@@ -313,6 +313,11 @@ export interface VideoDoc {
   plan?: { summary: string; theme?: Theme; themeWhy?: string; caseAfter?: number; caseWhy?: string; caseFocus?: string; at: string };
 }
 
+export interface QuizOption {
+  id: string; text: string; correct: boolean;
+  /** Why this option is right, or which real misconception makes it tempting and why it is wrong (lecturer only). */
+  why?: string;
+}
 export interface Question {
   id: string;
   type: 'mc' | 'tf' | 'multi';
@@ -320,10 +325,17 @@ export interface Question {
   bloom: Bloom;
   competency: string;
   text: string;
-  options: { id: string; text: string; correct: boolean }[];
+  options: QuizOption[];
   explanation: string;
+  /** The independent AI reviewer's findings (it re-solves the question without the key). */
+  review?: { answer?: string[]; agrees: boolean; notes: string[]; at: string };
+  /** Changed by the lecturer: kept when other questions are improved. */
+  edited?: boolean;
 }
-export interface QuizWeek { state: BuildState; questions: Question[]; checks?: Check[]; approvedAt?: string; error?: string }
+/** How a quiz is written: number of questions, difficulty mix and question types (shares in %), the lecturer's notes. */
+export interface QuizSettings { count: number; easy: number; medium: number; hard: number; mc: number; tf: number; multi: number }
+export const QUIZ_DEFAULTS: QuizSettings = { count: 10, easy: 40, medium: 40, hard: 20, mc: 60, tf: 20, multi: 20 };
+export interface QuizWeek { state: BuildState; questions: Question[]; checks?: Check[]; approvedAt?: string; error?: string; settings?: QuizSettings }
 
 export type FinalKind = 'capstone_project' | 'spoken_interview' | 'case_study' | 'enrichment_assessment';
 export interface FinalBranch {
@@ -338,6 +350,13 @@ export interface FinalBranch {
   outcomes?: string[];        // what students show in this part (course language)
   format?: string;            // what it looks like, chosen by the lecturer (see FINAL_FORMATS)
   notes?: string;             // the lecturer's notes for the AI when it creates this part
+  /** Lecturer only: model answers and marking notes, or the examiner's question bank (never in the student package). */
+  guide?: string;
+  /** Auto-marked questions, when the part is an online quiz (same editor and checks as the weekly quizzes). */
+  questions?: Question[];
+  quizSettings?: QuizSettings;
+  checks?: Check[];
+  edited?: boolean;           // changed by the lecturer since the AI created it
   error?: string;
 }
 
@@ -418,6 +437,8 @@ export interface CourseDoc {
   roleHints?: Record<string, FileCategory>;
   /** The lecturer's own notes for the AI, per step (optional): "outline", "design", "content", "final". */
   aiNotes?: Record<string, string>;
+  /** The quiz settings used for every week unless a week has its own. */
+  quizDefaults?: QuizSettings;
   sources: SourceDoc[];
   gaps: GapDoc[];
   design?: Design;

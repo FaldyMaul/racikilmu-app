@@ -11,7 +11,7 @@ import { journey, nextStep, STEPS } from '../shared/journey.ts';
 import { createDoc, deleteDoc, estimateSec, filesDir, fileUrl, getDoc, isRunning, listDocs, loadDocs, runJob, save, courseDir } from './store.ts';
 import { bucketOn, durable, fetchIfMissing, flush, mediaReady, restore, status as storageStatus } from './storage.ts';
 import { scanSources, setCategory } from './admission.ts';
-import { applyItemSuggestion, suggestItem, assistantReply, designPart, findItem, isContentItem, fitBudget, generateDesign, generateFinalBranch, generateOutline, generateQuiz, generateWeekContent, contentChecks, outlineChecks, outlineHash, quizChecks, rewriteItem, syncFinalWeek, FINAL_DEFAULTS } from './pipeline.ts';
+import { applyItemSuggestion, suggestItem, assistantReply, designPart, findItem, isContentItem, fitBudget, generateDesign, finalChecks, generateFinalBranch, generateOutline, generateQuiz, generateWeekContent, contentChecks, outlineChecks, outlineHash, quizChecks, rewriteItem, syncFinalWeek, FINAL_DEFAULTS } from './pipeline.ts';
 import { FILE_CATEGORIES, citeable, type FileCategory } from '../shared/course.ts';
 import { DEFAULT_THEME } from '../shared/themes.ts';
 import { planFromSetup, planVideo } from './video.ts';
@@ -22,6 +22,9 @@ import { cloneVoice } from './fal.ts';
 import { extractFrameworks, importPacks } from './frameworks.ts';
 import { makeCaseSim } from './video.ts';
 import { findRealCases } from './cases.ts';
+import { QUIZ_DEFAULTS, type Question } from '../shared/course.ts';
+import { cleanSettings, flagsOf } from '../shared/quiz.ts';
+import { courseMaterial, refineQuestions, reviewQuestions, rewriteQuestion, weekMaterial, writeQuestions } from './quiz.ts';
 import { DESIGN_SYSTEMS_IDS, PALETTE_IDS } from './theme_ids.ts';
 import { buildExports } from './export.ts';
 import { addCompetency, addPart, normaliseWeights, removeCompetency, removePart, setCompetencies, suggestParts, useParts } from './blueprint.ts';
@@ -903,29 +906,146 @@ on('POST', '/api/library/voices/clone', async (_, req) => {
   return libraryInfo();
 });
 
-/* step 7 */
-on('POST', '/api/courses/:id/quizzes/:week/generate', async (p) => {
-  const doc = course(p.id); requireApprovedOutline(doc); const w = week(doc, p.week);
+/* step 7: weekly quizzes (round 9: settings and notes before writing, every question editable) */
+on('POST', '/api/courses/:id/quizzes/:week/generate', async (p, req) => {
+  const doc = course(p.id); requireApprovedOutline(doc); const w = week(doc, p.week); const b = await body(req);
   if (w.finalWeek) throw bad('The final week uses the final assessment, not a quiz.');
   busy(doc, `quiz-${w.week}`);
   const cs = doc.content[w.week]?.state;
   if (cs !== 'APPROVED' && cs !== 'IN_REVIEW') throw bad(`Write week ${w.week}'s materials first (step 5). The quiz is based on them.`);
-  doc.quizzes[w.week] = { ...(doc.quizzes[w.week] ?? { questions: [] }), state: 'GENERATING', error: undefined };
-  runJob(doc, { kind: `quiz-${w.week}`, label: `Writing the week ${w.week} quiz`, steps: ['Read the week materials', 'Write the questions', 'Check the answer keys'] },
-    (ctl) => generateQuiz(doc, w.week, ctl), (msg) => { doc.quizzes[w.week].state = 'FAILED'; doc.quizzes[w.week].error = msg; });
+  const settings = cleanSettings(b.settings ?? doc.quizzes[w.week]?.settings ?? doc.quizDefaults);
+  if (b.allWeeks === true) doc.quizDefaults = settings;
+  const notes = notesOf(doc, 'quiz', b.notes);
+  doc.quizzes[w.week] = { ...(doc.quizzes[w.week] ?? { questions: [] }), state: 'GENERATING', error: undefined, settings };
+  runJob(doc, { kind: `quiz-${w.week}`, label: `Writing the week ${w.week} quiz`, steps: ['Read the week materials', `Write ${settings.count} questions`, 'Check every answer independently'] },
+    (ctl) => generateQuiz(doc, w.week, ctl, settings, notes), (msg) => { doc.quizzes[w.week].state = 'FAILED'; doc.quizzes[w.week].error = msg; });
   return doc;
 });
 on('POST', '/api/courses/:id/quizzes/:week/approve', async (p) => {
   const doc = course(p.id); const q = doc.quizzes[p.week]; if (!q?.questions.length) throw bad('This quiz is not written yet.');
-  if (quizChecks(q.questions).some((c) => c.level === 'fix')) throw bad('Fix the questions marked "Fix this" first.');
+  q.checks = quizChecks(q.questions, q.settings);
+  if (q.checks.some((c) => c.level === 'fix')) throw bad('Fix the questions marked "Fix this" first.');
   q.state = 'APPROVED'; q.approvedAt = now(); save(doc); return doc;
 });
+
+/** A set of questions: a week's quiz ("w3") or a final part that is an online quiz ("final-enrichment_assessment"). */
+function bankOf(doc: CourseDoc, ref: string) {
+  const m = ref.match(/^w(\d+)$/);
+  if (m) {
+    const w = week(doc, m[1]); const q = doc.quizzes[w.week]; if (!q?.questions) throw bad('This quiz is not written yet.');
+    const settings = cleanSettings(q.settings ?? doc.quizDefaults);
+    return { qs: q.questions, set: (x: Question[]) => { q.questions = x; }, job: `quiz-${w.week}`,
+      bank: { title: `the week ${w.week} quiz ("${w.title}")`, material: weekMaterial(doc, w.week), competencies: w.competencies, idPrefix: `Q${w.week}.`, settings },
+      changed: () => { if (q.state === 'APPROVED') { q.state = 'IN_REVIEW'; q.approvedAt = undefined; } q.checks = quizChecks(q.questions, q.settings); } };
+  }
+  const fm = ref.match(/^final-(\w+)$/);
+  const br = fm ? doc.final.branches.find((x) => x.kind === fm[1]) : undefined;
+  if (br?.questions) {
+    const comps = doc.design?.competencies ?? []; const parts = comps.flatMap((c) => c.subs.map((s) => s.id));
+    const settings = cleanSettings(br.quizSettings ?? { ...QUIZ_DEFAULTS, count: 20 });
+    return { qs: br.questions, set: (x: Question[]) => { br.questions = x; }, job: 'final',
+      bank: { title: `the final online quiz of the course "${doc.title}"`, material: courseMaterial(doc), competencies: parts.length ? parts : comps.map((c) => c.id), idPrefix: 'F.', settings },
+      changed: () => { if (br.state === 'APPROVED') br.state = 'IN_REVIEW'; br.edited = true; br.checks = finalChecks(br); } };
+  }
+  throw bad('Unknown quiz.');
+}
+const nextQid = (qs: Question[], prefix: string) => `${prefix}${Math.max(0, ...qs.map((q) => Number(q.id.slice(prefix.length)) || 0)) + 1}`;
+/** A question as the lecturer edited it, checked for shape (the content checks then flag what to look at). */
+function editedQuestion(old: Question, b: any, competencies: string[]): Question {
+  const type: Question['type'] = ['mc', 'tf', 'multi'].includes(b.type) ? b.type : old.type;
+  const opts = Array.isArray(b.options) ? b.options : old.options;
+  const options = opts.slice(0, type === 'tf' ? 2 : 6).map((o: any, k: number) => ({ id: String.fromCharCode(65 + k), text: String(o?.text ?? '').slice(0, 400), correct: Boolean(o?.correct), ...(o?.why ? { why: String(o.why).slice(0, 400) } : {}) }));
+  return { ...old, type, options,
+    text: typeof b.text === 'string' ? b.text.slice(0, 1500) : old.text,
+    explanation: typeof b.explanation === 'string' ? b.explanation.slice(0, 1200) : old.explanation,
+    difficulty: ['easy', 'medium', 'hard'].includes(b.difficulty) ? b.difficulty : old.difficulty,
+    competency: competencies.includes(b.competency) ? b.competency : old.competency,
+    edited: true, review: undefined };
+}
+on('PATCH', '/api/courses/:id/questions/:bank/:qid', async (p, req) => {
+  const doc = course(p.id); const B = bankOf(doc, p.bank); busy(doc, B.job); const b = await body(req);
+  const i = B.qs.findIndex((q) => q.id === p.qid); if (i < 0) throw bad('Unknown question.');
+  B.qs[i] = editedQuestion(B.qs[i], b, B.bank.competencies);
+  B.changed(); save(doc); return doc;
+});
+on('DELETE', '/api/courses/:id/questions/:bank/:qid', async (p) => {
+  const doc = course(p.id); const B = bankOf(doc, p.bank); busy(doc, B.job);
+  if (B.qs.length <= 1) throw bad('A quiz needs at least one question.');
+  B.set(B.qs.filter((q) => q.id !== p.qid)); B.changed(); save(doc); return doc;
+});
+/** Add a question: an empty one to fill in, or one written by the AI (with the lecturer's note). */
+on('POST', '/api/courses/:id/questions/:bank', async (p, req) => {
+  const doc = course(p.id); const B = bankOf(doc, p.bank); busy(doc, B.job); const b = await body(req);
+  const type: Question['type'] = ['mc', 'tf', 'multi'].includes(b.type) ? b.type : 'mc';
+  const difficulty: Question['difficulty'] = ['easy', 'medium', 'hard'].includes(b.difficulty) ? b.difficulty : 'medium';
+  if (b.mode !== 'ai') {
+    const tf = doc.language === 'id-ID' ? ['Benar', 'Salah'] : ['True', 'False'];
+    const options = type === 'tf' ? tf.map((t, k) => ({ id: String.fromCharCode(65 + k), text: t, correct: k === 0 })) : ['A', 'B', 'C', 'D'].map((id, k) => ({ id, text: '', correct: k === 0 }));
+    B.qs.push({ id: nextQid(B.qs, B.bank.idPrefix), type, difficulty, bloom: 'Apply', competency: B.bank.competencies[0] ?? '', text: '', options, explanation: '', edited: true });
+    B.changed(); save(doc); return doc;
+  }
+  const note = String(b.note ?? '').slice(0, 600);
+  runJob(doc, { kind: B.job, label: 'Writing one more question', steps: ['Write the question', 'Check it independently'] }, async (ctl) => {
+    const [q] = await writeQuestions(doc, B.bank, note, { count: 1, difficulty, type }, B.qs);
+    q.id = nextQid(B.qs, B.bank.idPrefix);
+    ctl.step(1); await reviewQuestions(doc, [q], B.bank.material).catch(() => undefined);
+    B.qs.push(q); B.changed();
+  });
+  return doc;
+});
+on('POST', '/api/courses/:id/questions/:bank/:qid/rewrite', async (p, req) => {
+  const doc = course(p.id); const B = bankOf(doc, p.bank); busy(doc, B.job); const b = await body(req);
+  const q = B.qs.find((x) => x.id === p.qid); if (!q) throw bad('Unknown question.');
+  const note = String(b.note ?? '').slice(0, 600);
+  runJob(doc, { kind: B.job, label: `Rewriting question ${B.qs.indexOf(q) + 1}`, steps: ['Rewrite the question', 'Check it independently'] }, async (ctl) => {
+    const flags = flagsOf(quizChecks(B.qs, B.bank.settings), q.id);
+    const nq = await rewriteQuestion(doc, B.bank, q, note, [...flags, ...(q.review?.notes ?? [])]);
+    ctl.step(1); await reviewQuestions(doc, [nq], B.bank.material).catch(() => undefined);
+    const i = B.qs.findIndex((x) => x.id === q.id); if (i >= 0) B.qs[i] = nq; B.changed();
+  });
+  return doc;
+});
+/** Improve every question a check or the independent review flagged (questions the lecturer edited are kept). */
+on('POST', '/api/courses/:id/questions/:bank/refine', async (p) => {
+  const doc = course(p.id); const B = bankOf(doc, p.bank); busy(doc, B.job);
+  const checks = quizChecks(B.qs, B.bank.settings);
+  // all true/false statements with the same answer: the last one is turned around (its correct answer becomes the other one)
+  const tfs = B.qs.filter((q) => q.type === 'tf'); const tfSame = tfs.length >= 2 && tfs.every((q) => q.options[0]?.correct === tfs[0].options[0]?.correct);
+  const turn = tfSame ? tfs.filter((q) => !q.edited).at(-1)?.id : undefined;
+  const flagged = (q: Question) => [...flagsOf(checks, q.id).filter((n) => !/spread|mixed|as you asked/i.test(n)), ...(q.review?.notes ?? []), ...(q.review && !q.review.agrees ? ['the independent check chose another answer'] : []),
+    ...(q.id === turn ? [`all true/false statements are ${tfs[0].options[0]?.correct ? 'true' : 'false'}: rewrite this statement so that its correct answer is "${tfs[0].options[0]?.correct ? q.options[1]?.text ?? 'false' : q.options[0]?.text ?? 'true'}"`] : [])];
+  if (!B.qs.some((q) => !q.edited && flagged(q).length)) throw bad('No question needs improving. Questions you edited yourself are kept as they are.');
+  runJob(doc, { kind: B.job, label: 'Improving the flagged questions', steps: ['Rewrite the flagged questions', 'Check them independently'] }, async (ctl) => {
+    const changed = await refineQuestions(doc, B.bank, B.qs, flagged);
+    ctl.step(1); await reviewQuestions(doc, B.qs.filter((q) => changed.includes(q.id)), B.bank.material).catch(() => undefined);
+    B.changed();
+  });
+  return doc;
+});
+/** Check every question again with the independent reviewer (after the lecturer's edits). */
+on('POST', '/api/courses/:id/questions/:bank/review', async (p) => {
+  const doc = course(p.id); const B = bankOf(doc, p.bank); busy(doc, B.job);
+  runJob(doc, { kind: B.job, label: 'Checking every answer independently', steps: ['Solve every question without the key'] }, async () => {
+    await reviewQuestions(doc, B.qs, B.bank.material); B.changed();
+  });
+  return doc;
+});
+
+/* step 7: the final assessment (round 9: every part shown, editable, created with notes) */
 on('PATCH', '/api/courses/:id/final/:kind', async (p, req) => {
   const doc = course(p.id); const b = await body(req); const br = doc.final.branches.find((x) => x.kind === p.kind as FinalKind); if (!br) throw bad('Unknown part.');
   const was = `${br.selected}/${br.points}`;
   // what the part looks like and the lecturer's notes: used when the part is created (no outline change)
   if (typeof b.format === 'string') br.format = b.format.trim().slice(0, 160) || undefined;
-  if (typeof b.notes === 'string') br.notes = b.notes.trim().slice(0, 1000) || undefined;
+  if (typeof b.notes === 'string') br.notes = b.notes.trim().slice(0, 1500) || undefined;
+  if (b.quizSettings) br.quizSettings = cleanSettings(b.quizSettings, { ...QUIZ_DEFAULTS, count: 20 });
+  // the lecturer's own edits of a created part
+  let edited = false;
+  if (typeof b.markdown === 'string') { br.markdown = b.markdown.slice(0, 60_000); edited = true; }
+  if (typeof b.guide === 'string') { br.guide = b.guide.slice(0, 60_000); edited = true; }
+  if (Array.isArray(b.rubric)) { br.rubric = b.rubric.slice(0, 10).map((r: any) => ({ criterion: String(r?.criterion ?? '').slice(0, 160), weight: Math.max(0, Number(r?.weight) || 0), levels: (Array.isArray(r?.levels) ? r.levels : []).slice(0, 5).map((l: unknown) => String(l ?? '').slice(0, 400)) })); edited = true; }
+  if (Array.isArray(b.outcomes)) { br.outcomes = b.outcomes.map((o: unknown) => String(o ?? '').trim()).filter(Boolean).slice(0, 5); edited = true; }
+  if (edited) { br.edited = true; if (br.state === 'APPROVED') br.state = 'IN_REVIEW'; br.checks = finalChecks(br); }
   const apply = () => {
     if (typeof b.selected === 'boolean') br.selected = b.selected;
     if (b.points !== undefined) br.points = Math.max(0, Number(b.points) || 0);
@@ -943,17 +1063,34 @@ on('POST', '/api/courses/:id/final/generate', async (p, req) => {
   const sel = doc.final.branches.filter((b) => b.selected);
   const total = sel.reduce((s, b) => s + b.points, 0);
   if (Math.abs(total - doc.profile.finalPct) > 0.01) throw bad(`The parts add up to ${total} points; they must add up to ${doc.profile.finalPct}.`);
-  // Default: only parts that do not exist yet. { kind } redoes that one part (unless it is approved).
-  const todo = b0.kind ? sel.filter((b) => b.kind === b0.kind && b.state !== 'APPROVED') : sel.filter((b) => !b.markdown);
-  if (!todo.length) throw bad(b0.kind ? 'This part is approved. It is kept as it is.' : 'Every chosen part is already created.');
+  // notes, format and quiz settings from the "create" window, per part
+  for (const [kind, o] of Object.entries((b0.parts ?? {}) as Record<string, any>)) {
+    const br = sel.find((x) => x.kind === kind); if (!br || !o) continue;
+    if (typeof o.notes === 'string') br.notes = o.notes.trim().slice(0, 1500) || undefined;
+    if (typeof o.format === 'string') br.format = o.format.trim().slice(0, 160) || undefined;
+    if (o.quizSettings) br.quizSettings = cleanSettings(o.quizSettings, { ...QUIZ_DEFAULTS, count: 20 });
+  }
+  // Default: only parts that do not exist yet. { kinds } (or { kind }) creates those parts again (unless approved).
+  const want: string[] = Array.isArray(b0.kinds) ? b0.kinds : b0.kind ? [b0.kind] : [];
+  const todo = want.length ? sel.filter((b) => want.includes(b.kind) && b.state !== 'APPROVED') : sel.filter((b) => !b.markdown);
+  if (!todo.length) throw bad(want.length ? 'These parts are approved. They are kept as they are.' : 'Every chosen part is already created.');
   todo.forEach((b) => { b.state = 'GENERATING'; b.error = undefined; });
-  runJob(doc, { kind: 'final', label: 'Creating the final assessment', steps: todo.map((b) => `Create the ${b.label.toLowerCase()}`) }, async (ctl) => {
-    for (const [i, b] of todo.entries()) { ctl.step(i); try { await generateFinalBranch(doc, b); } catch (e) { b.state = 'FAILED'; b.error = (e as Error).message; throw e; } save(doc); }
+  runJob(doc, { kind: 'final', label: todo.length > 1 ? `Creating ${todo.length} final assessment parts` : `Creating the ${todo[0].label.toLowerCase()}`, steps: todo.map((b) => `Create the ${b.label.toLowerCase()}`) }, async (ctl) => {
+    // one part failing does not stop the others
+    const failed: string[] = [];
+    for (const [i, b] of todo.entries()) {
+      ctl.step(i);
+      try { await generateFinalBranch(doc, b); } catch (e) { b.state = 'FAILED'; b.error = (e as Error).message; failed.push(b.label); }
+      save(doc);
+    }
+    if (failed.length) throw new Error(`${failed.join(' and ')} could not be created. Try ${failed.length > 1 ? 'them' : 'it'} again.`);
   });
   return doc;
 });
 on('POST', '/api/courses/:id/final/:kind/approve', async (p) => {
   const doc = course(p.id); const b = doc.final.branches.find((x) => x.kind === p.kind); if (!b?.markdown) throw bad('This part is not created yet.');
+  b.checks = finalChecks(b);
+  if (b.checks.some((c) => c.level === 'fix')) throw bad('Fix the items marked "Fix this" first.');
   b.state = 'APPROVED'; save(doc); return doc;
 });
 

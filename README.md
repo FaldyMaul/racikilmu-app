@@ -12,7 +12,7 @@ the next one starts, and the server enforces every approval.
 | 4 Approve the outline | read the checks, approve this version | blocks approval while a check says “Fix this” |
 | 5 Write the weekly materials | read, edit, rewrite one item, approve | writes each item, runs checks and a second AI review; week 1 must be approved first |
 | 6 Make the videos | set up each video first (look, presenter, voice, worked example look, when to make it) with the cost of each step; check the scenes on the canvas; approve the plan, then the finished video | plan + worked example + slide pages (text calls only) → after approval: chosen voice, AI pictures if chosen, Indonesian subtitles → render with presenter loop (no lip-sync), logos, subtitles, outro. See docs/VIDEO_STUDIO.md and docs/VIDEO_QA_ROUND_4.md |
-| 7 Build quizzes and the final assessment | approve quizzes and final parts | 10 auto-marked questions per week; final parts must add up to the final weight |
+| 7 Build quizzes and the final assessment | choose the number of questions and the difficulty mix, add notes; edit, add or rewrite any question; create each final part with its format and notes, edit its brief, lecturer guide and rubric; approve | quality rules of guide 05_1, an independent AI check of every answer, quality checks; final parts as student brief + lecturer-only guide + rubric (or an online quiz), adding up to the final weight |
 | 8 Package and deliver | download packages, send for quality review | student / lecturer / production zips; the student zip is refused if answer keys or lecturer notes leak |
 
 ## Run it
@@ -105,6 +105,7 @@ docs/        product blueprint, data model, prompt map, QA reports
 - `docs/VIDEO_QA_ROUND_4.md`: video builder QA round 4 (set-up first, one canvas, worked-example looks) and its results
 - `docs/QA_REPORT_5_HOSTED.md`: the hosted (Render) end-to-end QA: lost courses, storage, assistant, write all weeks
 - `docs/QA_REPORT_6_HOSTED.md`: after connecting storage: uploads with categories, assistant panel, competencies, final parts, review flags, notes for the AI, video crash recovery, presenters from the bucket
+- `docs/QA_REPORT_8_ASSESSMENT.md`: step 7 quizzes and final assessment: settings and notes before writing, quality rules of guide 05_1, independent answer check, every question and part editable, every final part shown
 - `docs/QA_REPORT_7_WORKED_EXAMPLES.md`: worked examples from real cases in the references, the Living 3D scene look, two live QA rounds
 - `docs/AI_AGENT_SPEC.md`: specification for the next assistant agent (tools, change sets, evaluation)
 - `.claude/skills/case-sim/SKILL.md`: how worked examples are built: real cases from the references, the "Living 3D scene" kit (`shared/casekit.ts`, `server/vendor/casekit.js`), preview with `scripts/casekit-preview.ts`

@@ -13,7 +13,8 @@ const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(
 const studentPart = (md: string) => md.split(/\n##\s*Catatan untuk dosen/i)[0].trim();
 
 function quizMd(qs: Question[], withKey: boolean, title: string) {
-  return `# ${title}\n\n${qs.map((q, i) => `**${i + 1}. ${q.text}**\n\n${q.options.map((o) => `- ${withKey && o.correct ? '✔ ' : ''}${o.text}`).join('\n')}${withKey ? `\n\n_Penjelasan:_ ${q.explanation}` : ''}`).join('\n\n')}\n`;
+  // the lecturer's copy also says why each wrong option is tempting (the misconception it tests)
+  return `# ${title}\n\n${qs.map((q, i) => `**${i + 1}. ${q.text}**\n\n${q.options.map((o) => `- ${withKey && o.correct ? '✔ ' : ''}${o.text}${withKey && o.why ? `\n  _${o.correct ? 'Benar' : 'Pengecoh'}:_ ${o.why}` : ''}`).join('\n')}${withKey ? `\n\n_Penjelasan:_ ${q.explanation}` : ''}`).join('\n\n')}\n`;
 }
 
 export function buildExports(doc: CourseDoc) {
@@ -47,7 +48,15 @@ export function buildExports(doc: CourseDoc) {
   }
   for (const b of doc.final.branches.filter((x) => x.selected && x.markdown)) {
     const rubric = b.rubric?.length ? `\n\n## Rubrik penilaian\n\n| Kriteria | Bobot | ${b.rubric[0].levels.map((_, i) => `Level ${i + 1}`).join(' | ')} |\n|---|---|${b.rubric[0].levels.map(() => '---').join('|')}|\n${b.rubric.map((r) => `| ${r.criterion} | ${r.weight}% | ${r.levels.join(' | ')} |`).join('\n')}\n` : '';
-    put(student, `week-${String(doc.weeksCount).padStart(2, '0')}/${slug(b.label)}.md`, `${b.markdown}${rubric}`);
+    const fdir = `week-${String(doc.weeksCount).padStart(2, '0')}`;
+    put(student, `${fdir}/${slug(b.label)}.md`, `${b.markdown}${rubric}`);
+    put(lecturer, `${fdir}/${slug(b.label)}.md`, `${b.markdown}${rubric}`);
+    // lecturer only: model answers, the examiner's question bank, marking notes
+    if (b.guide) put(lecturer, `${fdir}/${slug(b.label)}-lecturer-guide.md`, `# ${b.label}: panduan dosen\n\n${b.guide}`);
+    if (b.questions?.length) {
+      put(student, `${fdir}/${slug(b.label)}-quiz.md`, quizMd(b.questions, false, b.label));
+      put(lecturer, `${fdir}/${slug(b.label)}-quiz-answer-key.md`, quizMd(b.questions, true, `${b.label}: kunci jawaban`));
+    }
   }
   put(production, 'course.json', JSON.stringify({ ...doc, assistant: [], jobs: [] }, null, 1));
 
