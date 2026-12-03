@@ -17,7 +17,7 @@ import { findItem, system, weekSection } from './pipeline.ts';
 import { CASE_LAYOUTS, LAYOUT_GROUPS, PALETTES, SYSTEMS } from '../shared/themes.ts';
 import type { CaseLook, CaseSource, RealCase, Theme } from '../shared/course.ts';
 import { cleanScene, kitGuide, sceneNumbers } from '../shared/casekit.ts';
-import { findRealCases, numbersIn } from './cases.ts';
+import { findRealCases, looksLikeFile, numbersIn } from './cases.ts';
 import { SCENE_LAYOUTS } from './case_scene.ts';
 import { ENV, words } from './util.ts';
 import type { JobCtl } from './store.ts';
@@ -254,12 +254,16 @@ export function storyboardChecks(doc: CourseDoc, v: VideoDoc): Check[] {
   const { minMinutes, maxMinutes } = doc.profile;
   // Numbers on screen must come from the course files (number registry rule).
   const corpus = sourceCorpus(doc, v.week);
-  for (const s of v.slides) for (const q of s.caseSource?.quotes ?? []) for (const m of q.match(/\d[\d.,]*/g) ?? []) for (const k of normNum(m)) corpus.add(k);
+  for (const s of v.slides) {
+    const page = s.caseSource?.caseId ? v.cases?.found.find((c) => c.id === s.caseSource!.caseId)?.excerpt ?? '' : '';
+    for (const q of [...(s.caseSource?.quotes ?? []), page]) for (const m of q.match(/\d[\d.,]*/g) ?? []) for (const k of normNum(m)) corpus.add(k);
+  }
   const unsourced = v.slides.filter((s) => screenNumbers(s).some((x) => !corpus.has(x)));
   const fwUnchecked = v.slides.filter((s) => s.layout === 'framework' && !(doc.frameworks ?? []).find((f) => f.id === s.frameworkId)?.verified);
   // a calculation, chart or key result that shows no numbers at all (usually numbers the app could not read)
-  const empty = v.slides.filter((s) => (s.layout === 'formula' && (s.formula?.parts ?? []).every((p) => !p.value))
-    || (['chart', 'statgrid', 'evidence', 'race', 'world3d'].includes(s.layout ?? '') && (s.chart?.series ?? []).every((d) => !d.value)));
+  // (a worked-example evidence card without a chart is fine: not every real case has numbers)
+  const empty = v.slides.filter((s) => !(s.block === 'case' && s.layout === 'evidence' && !s.chart?.series.length) && ((s.layout === 'formula' && (s.formula?.parts ?? []).every((p) => !p.value))
+    || (['chart', 'statgrid', 'evidence', 'race', 'world3d'].includes(s.layout ?? '') && (s.chart?.series ?? []).every((d) => !d.value))));
   // a sum that adds money going out ("Salary paid", "Biaya") is almost always a sign error
   const OUT = /\b(paid|pay|payment|salar|wage|cost|expense|spend|spent|tax|loss|withdraw|refund|out(flow)?|bayar|gaji|upah|biaya|beban|pengeluaran|pajak|rugi|keluar)/i;
   // ...and a difference that takes away money coming in ("Beginning cash − Cash inflows") is one too
@@ -373,13 +377,18 @@ export async function makeCaseSim(doc: CourseDoc, v: VideoDoc, focus: string, lo
   const f = findItem(doc, v.itemKey);
   const reading = Object.entries(doc.content[v.week]?.items ?? {}).find(([k]) => f?.week.items.find((i) => i.key === k)?.type === 'reading_material')?.[1].markdown ?? '';
   const real = await chooseCase(doc, v, focus, caseId);
+  // how the narration names the source: its real title, or "the book" / "the report" when the title is a file name
+  const role = real ? doc.sources.find((x) => x.id === real.sourceId)?.role : undefined;
+  const spoken = !real ? '' : !looksLikeFile(real.source) ? `"${real.source}"` : ({ book: 'the book', article: 'the article', curriculum: 'the course document', dataset: 'the data' } as Record<string, string>)[role ?? ''] ?? 'the reference';
+  const unspoken = (t: string) => (!real || !looksLikeFile(real.source) ? t : [real.source, doc.sources.find((x) => x.id === real.sourceId)?.title ?? ''].filter((x) => x.length > 3)
+    .reduce((acc, name) => acc.split(name).join(spoken.replace(/"/g, '')), t).replace(/\bthe the\b/gi, 'the'));
   const caseBlock = real
     ? `THE CASE (real, from the lecturer's reference "${real.source}", ${real.where}): ${real.name}. ${real.summary}
 Setting to draw: ${real.setting}
 CHECKED FACTS (use only these numbers; "where" = the page to show):
 ${real.facts.map((x) => `- ${x.text} (where: ${x.where}; the reference says: "${x.quote}")`).join('\n')}
 PASSAGE: ${(real.excerpt ?? '').slice(0, 2500)}
-Name the source naturally once in the first beat's narration (for example "as the ${real.source} reports"). Do not add facts that are not above.`
+Name the source naturally once in the first beat's narration as ${spoken} (for example "as ${spoken} describes"); never read out a file name or a number code. Do not add facts that are not above.`
     : `There is no real case in the lecturer's references for this. Build a short practice situation from the reading below: introduce it with "Imagine…" in the first narration (for example "Imagine you run a small bakery…"), give the people and the business everyday Indonesian names, and use only numbers from the reading. Never call it fictional, made-up or hypothetical. In "ledger" rows put "where": "this week's reading".`;
   const scene = look === 'scene';
   const j = await llmJson<{ caseTitle: string; beats: any[] }>(doc, {
@@ -405,11 +414,12 @@ ${reading.slice(0, real ? 5000 : 10000) || weekSection(doc, v.week, real ? 5000 
     : { kind: 'scenario' };
   const allowed: string[] = scene ? SCENE_LAYOUTS : CASE_LAYOUTS;
   // the numbers a real case may show: those in its checked quotes (also as thousands, millions or billions)
-  const factNums = new Set(real ? real.facts.flatMap((x) => numbersIn(x.quote)) : []);
+  // the case's own page (in the lecturer's file) counts, not only the quoted sentences
+  const factNums = new Set(real ? [...real.facts.flatMap((x) => numbersIn(x.quote)), ...numbersIn(real.excerpt ?? '')] : []);
   const factHas = (v: number) => [1, 1e3, 1e6, 1e9].some((k) => factNums.has(String(Math.round((Math.abs(v) / k) * 1e4) / 1e4)));
   return j.beats.slice(0, 6).map((b) => {
     const layout = allowed.includes(b.layout) ? b.layout : b.layout === 'race' || b.layout === 'world3d' ? b.layout : scene ? 'scene' : 'evidence';
-    const s: Slide = { n: 0, kind: 'case', title: unlabel(String(b.title ?? '')).slice(0, 90), bullets: (b.bullets ?? []).slice(0, 1).map((x: unknown) => unlabel(String(x))), narration: unlabel(String(b.narration ?? '')), teachingJob: 'Worked example', block: 'case', caseLook: look, layout: layout as SlideLayout, caseTitle, caseSource: source, avatar: { side: 'none', frame: 'waist', pose: 'explain_one', recommended: true } };
+    const s: Slide = { n: 0, kind: 'case', title: unlabel(String(b.title ?? '')).slice(0, 90), bullets: (b.bullets ?? []).slice(0, 1).map((x: unknown) => unlabel(String(x))), narration: unspoken(unlabel(String(b.narration ?? ''))), teachingJob: 'Worked example', block: 'case', caseLook: look, layout: layout as SlideLayout, caseTitle, caseSource: source, avatar: { side: 'none', frame: 'waist', pose: 'explain_one', recommended: true } };
     finishBeat(s, b);
     if (!s.title.trim()) s.title = ({ evidence: caseTitle, scene: 'What happens', trap: 'The tempting mistake', ledger: 'The numbers and where they come from', formula: 'The calculation', table: 'Your turn', race: 'Compare', world3d: 'The data' } as Record<string, string>)[s.layout ?? ''] ?? caseTitle;
     if (scene) {

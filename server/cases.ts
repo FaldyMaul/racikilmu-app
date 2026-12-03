@@ -98,6 +98,8 @@ export const normText = (s: string) => s.toLowerCase().replace(/[‘’‛`]/g, 
 const WORDNUM: Record<string, string> = { one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', nine: '9', ten: '10', eleven: '11', twelve: '12', thirteen: '13', fourteen: '14', fifteen: '15', sixteen: '16', seventeen: '17', eighteen: '18', nineteen: '19', twenty: '20', satu: '1', dua: '2', tiga: '3', empat: '4', lima: '5', enam: '6', tujuh: '7', delapan: '8', sembilan: '9', sepuluh: '10' };
 /** Numbers in a text, with number words turned into digits. */
 export const numbersIn = (s: string) => digitsOf(s.replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|satu|dua|tiga|empat|lima|enam|tujuh|delapan|sembilan|sepuluh)\b/gi, (w) => WORDNUM[w.toLowerCase()]));
+/** A title that is really a file name or a code ("Preview 9781137270962 A29486848"): never read it aloud. */
+export const looksLikeFile = (t: string) => /\d{6,}|_|\.(pdf|docx?|xlsx?|pptx?)$/i.test(t) || /^(preview|scan|img|doc|file|untitled)\b/i.test(t.trim());
 /** A file name made readable: "large-language-model-starter-kit-IMDA" → "Large Language Model Starter Kit IMDA". */
 export const prettyTitle = (t: string) => t.replace(/\.[a-z0-9]{2,4}$/i, '').replace(/[_-]+/g, ' ').replace(/\s*\(\d+\)\s*$/, '').replace(/\s+/g, ' ').trim().replace(/\b([a-z])/g, (m) => m.toUpperCase());
 const digitsOf = (s: string) => (s.match(/\d[\d.,]*/g) ?? []).map((x) => x.replace(/[.,](?=\d{3}\b)/g, '').replace(/[.,]$/, '').replace(',', '.'));
@@ -107,6 +109,8 @@ export async function findRealCases(doc: CourseDoc, v: VideoDoc, focus = ''): Pr
   const passages = casePassages(doc, v, focus);
   const f = findItem(doc, v.itemKey);
   if (!passages.length) return { at: new Date().toISOString(), focus, found: [], suggestions: [], searched: 0 };
+  // a file name like "preview-9781137270962_A29486848" says nothing: the title is usually on the first pages
+  const firstPages = [...new Set(passages.map((p) => p.sourceId))].map((sid) => ({ sourceId: sid, text: sourceText(doc, sid).replace(/\[page \d+\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 700) }));
   const j = await llmJson<{ cases: any[]; suggestions?: any[] }>(doc, {
     system: system(doc, 'the case researcher'),
     prompt: `Find REAL cases in the passages below for a worked example in the lecture video "${v.title}" (week ${v.week}).
@@ -116,9 +120,12 @@ A real case is a NAMED organisation, team, person or product AND something it di
 NOT a real case: a guideline, standard, framework, law or report by itself (but a named organisation applying it, and what happened, IS a case); a hypothetical ("imagine", "suppose", "a company might"); a made-up teaching scenario; a general statement or a list of recommendations.
 Write "name", "summary", "setting", "why" and every fact "text" in English (quotes stay exactly as in the passage).
 Return up to 3 cases, the best for this video first:
-{"cases": [{"passage": "P3", "kind": "case" or "guidance", "document": "the document's title or publisher exactly as printed in the passage, or empty", "name": "max 6 words", "summary": "one sentence", "setting": "the physical place and things to draw, e.g. airport help desk, travellers, an app, servers", "why": "one sentence: why it teaches this video's idea", "facts": [{"text": "the fact in your words, max 15 words", "quote": "the exact words from the passage, copied character for character, 6-40 words"}]}],
+{"cases": [{"passage": "P3", "kind": "case" or "guidance", "document": "the document's title exactly as printed in its first page or in the passage (a book or report title, not a file name), or empty", "name": "max 6 words", "summary": "one sentence", "setting": "the physical place and things to draw, e.g. airport help desk, travellers, an app, servers", "why": "one sentence: why it teaches this video's idea", "facts": [{"text": "the fact in your words, max 15 words", "quote": "the exact words from the passage, copied character for character, 6-40 words"}]}],
  "suggestions": [{"name": "a well-known real published case on this topic that is NOT in the passages", "where": "the book or article where it is published", "why": "one sentence"}]}
 Rules: 2-6 facts per case. Every number in a fact's "text" must appear in its "quote". Quotes are checked word for word against the passage: copy them exactly, do not shorten words inside a quote. Suggestions: up to 3, name and where published only, no numbers. If no passage describes a real case, return "cases": [].
+
+FIRST PAGE OF EACH DOCUMENT (only to read the document's printed title for "document"):
+${firstPages.map((x) => `[${x.sourceId}] ${x.text}`).join('\n')}
 
 PASSAGES:
 ${passages.map((p) => `[${p.id}] ${p.source}, ${p.where}\n${p.text}`).join('\n\n')}`,
@@ -140,9 +147,9 @@ ${passages.map((p) => `[${p.id}] ${p.source}, ${p.where}\n${p.text}`).join('\n\n
       .map((x: { text: string; quote: string }) => ({ ...x, where: p.where }));
     if (facts.length < 2) continue;
     const name = String(c.name ?? '').slice(0, 60).trim() || 'Case';
-    // the document's printed name, only when it really is printed in the passage; else the file name made readable
-    const printed = String(c.document ?? '').trim().slice(0, 90);
-    const source = printed.length >= 4 && hay.includes(normText(printed)) ? printed : prettyTitle(p.source);
+    // the document's printed name, only when it really is printed in the file; else the file name made readable
+    const printed = String(c.document ?? '').trim().replace(/^["“]|["”]$/g, '').slice(0, 90);
+    const source = printed.length >= 4 && !looksLikeFile(printed) && normText(sourceText(doc, p.sourceId)).includes(normText(printed)) ? printed : prettyTitle(p.source);
     found.push({ id: `C${createHash('sha1').update(`${p.sourceId}|${name}`).digest('hex').slice(0, 8)}`, name, sourceId: p.sourceId, source, where: p.where,
       summary: String(c.summary ?? '').slice(0, 300), setting: String(c.setting ?? '').slice(0, 200), why: String(c.why ?? '').slice(0, 240), facts: facts.slice(0, 6), excerpt: p.text.slice(0, 2500) });
   }
