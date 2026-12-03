@@ -157,7 +157,8 @@ export function cleanScene(raw: any): Scene | null {
       }
       case 'label': {
         if (!has(a.target)) break;
-        const text = str(a.text, 32); const value = a.value != null && Number.isFinite(Number(a.value)) ? Number(a.value) : undefined;
+        // a label whose words already hold the number ("14 attack methods") is not counted up again ("… 14 methods")
+        const text = str(a.text, 32); const value = a.value != null && Number.isFinite(Number(a.value)) && !/\d/.test(text) ? Number(a.value) : undefined;
         if (!text && value == null) break;
         actions.push({ ...base, target: a.target, text, tone: tone(a.tone, 'navy'), ...(value != null ? { value, fromValue: a.from != null && Number.isFinite(Number(a.from)) ? Number(a.from) : 0, unit: str(a.unit, 10) } : {}) }); break;
       }
