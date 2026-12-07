@@ -23,7 +23,7 @@ export function NewCourse() {
   const [session, setSession] = useState<UploadSession | null>(null);
   const [failed, setFailed] = useState<{ path: string; error: string }[]>([]);
   const cfg = useUploadConfig();
-  const [p, setP] = useState({ videosPerWeek: '2', minMinutes: '3', maxMinutes: '7', subtitleLanguage: 'id-ID', weeklyQuizPct: '70' });
+  const [p, setP] = useState({ videosPerWeek: '2', minMinutes: '3', maxMinutes: '7', subtitleLanguage: 'id-ID', weeklyQuizPct: '70', maxWeekWords: '2800' });
   const go = (n: number) => { setDir(n > step ? 1 : -1); setStep(n); };
   const cleanRoots = roots.map((r) => r.trim().replace(/^"|"$/g, '')).filter(Boolean);
   const problem = step === 0 && !f.title.trim() ? 'Give the course a title.' : step === 1 && !cleanRoots.length && !picked.length ? 'Choose your reference files.' : null;
@@ -106,10 +106,14 @@ export function NewCourse() {
                       <div className="field"><label htmlFor="mn">Shortest (min)</label><input id="mn" className="input tabular" value={p.minMinutes} onChange={(e) => setP({ ...p, minMinutes: e.target.value })} /></div>
                       <div className="field"><label htmlFor="mx">Longest (min)</label><input id="mx" className="input tabular" value={p.maxMinutes} onChange={(e) => setP({ ...p, maxMinutes: e.target.value })} /></div>
                     </div>
-                    <span className="field-hint">English voice with slides. The on-screen presenter is switched off for now.</span>
+                    <span className="field-hint">English voice with slides, presented by Prof. Arman. Each video can change the presenter or switch lip-sync off.</span>
                   </fieldset>
                   <fieldset className="pf"><legend>Subtitles</legend>
                     <div className="field"><label htmlFor="sl">Subtitle language</label><select id="sl" className="select" value={p.subtitleLanguage} onChange={(e) => setP({ ...p, subtitleLanguage: e.target.value })}><option value="id-ID">Bahasa Indonesia</option><option value="en-US">English</option></select></div>
+                  </fieldset>
+                  <fieldset className="pf"><legend>Reading load</legend>
+                    <div className="field"><label htmlFor="ww">Most words students read in one week</label><input id="ww" className="input tabular" inputMode="numeric" value={p.maxWeekWords} onChange={(e) => setP({ ...p, maxWeekWords: e.target.value })} /></div>
+                    <span className="field-hint">All text items of a week together, without the "Pendalaman" part and the lecturer notes. The quality check marks a week above this. The pilot weeks of Module 6 had 3,100 to 3,700 words; the default is 2,800.</span>
                   </fieldset>
                   <fieldset className="pf"><legend>Grading</legend>
                     <div className="row" style={{ gap: 12 }}>
@@ -130,6 +134,7 @@ export function NewCourse() {
                   {up && !failed.length && <div className="span-all"><UploadBar p={up} /></div>}
                   {failed.length > 0 && session && <div className="span-all"><UploadOutcome sent={session.sent.length} failed={failed} onRetry={() => create()} onSkip={() => create(true)} /></div>}
                   <div><dt>Videos</dt><dd>{p.videosPerWeek} per week, {p.minMinutes}–{p.maxMinutes} minutes, {p.subtitleLanguage === 'id-ID' ? 'Indonesian' : 'English'} subtitles</dd></div>
+                  <div><dt>Reading load</dt><dd>At most {Number(p.maxWeekWords || 2800).toLocaleString('en-US')} words per week</dd></div>
                   <div><dt>Grading</dt><dd>{p.weeklyQuizPct}% weekly quizzes, {100 - (Number(p.weeklyQuizPct) || 0)}% final assessment</dd></div>
                 </dl>
               </div>

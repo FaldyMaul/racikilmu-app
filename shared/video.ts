@@ -7,7 +7,7 @@ import type { Slide, SlideItem, SlideLayout, SubtitleStyle, VideoStyle } from '.
 
 export const W = 1920;
 export const H = 1080;
-export const WPM = 115;               // MiniMax speaking rate measured on Module 6 V1A
+export const WPM = 109;               // MiniMax rate measured on Module 6 V1A at speed 1.0 (115), times 0.95 for Prof. Arman's calmer default speed; re-measure on a test clip
 export const PAD = 0.6;               // breathing space after each slide (seconds)
 
 export const AVATAR_BOX = {
@@ -18,7 +18,8 @@ export const AVATAR_BOX = {
 export const BUST_CROP = { x: 90, y: 30, size: 540, src: { w: 720, h: 768 } } as const;
 
 export const SUB_SIZE = { s: 28, m: 32, l: 40 } as const;
-export const SUB_PRESETS = { bottom: 995, top: 85 } as const;
+/** Bottom band at y 930: the player controls cover the last ~90 px of a 1080-pixel frame (brief 03 §3.2). */
+export const SUB_PRESETS = { bottom: 930, top: 85 } as const;
 
 export interface Box { x: number; y: number; w: number; h: number }
 /** Where slide content may go: away from the presenter and the subtitle band. */
@@ -67,8 +68,8 @@ export function recommendedStyle(): VideoStyle {
   return {
     mode: 'html', presenter: 'arman',
     voice: { ...PRESET_VOICES.arman },
-    subtitles: { burnIn: true, y: SUB_PRESETS.bottom, size: 'm', box: 'dark' },
-    overlays: [{ id: 'logo1', assetId: 'brand_strip', x: 1442, y: 1007, w: 478, opacity: 1, hideOnTitle: false }],
+    subtitles: { burnIn: true, y: SUB_PRESETS.bottom, size: 'l', box: 'dark' },
+    overlays: [{ id: 'logo1', assetId: 'brand_strip', x: 1442, y: 12, w: 478, opacity: 1, hideOnTitle: false }],
     outro: true, setupDone: false,
   };
 }
@@ -114,20 +115,102 @@ export function cueTimes(labels: string[], narration: string, dur: number): numb
   return out.map((x) => Math.round(x * 100) / 100);
 }
 
-/** What making a video will use: paid calls (voice, pictures, text) and work done on this computer. */
-export function videoUnits(v: { slides: Slide[] }, style: VideoStyle) {
+/**
+ * When each part appears, from the real sentence times (brief 03 §3.4): the part shows 0.2 s after the sentence that
+ * names it starts. Parts no sentence names sit between their neighbours. Without sentence times the old method
+ * (`cueTimes`, an even speaking pace) is used.
+ */
+export function cueTimesBySentence(labels: string[], lines: { en: string }[] | undefined, times: { a: number; b: number }[] | undefined, dur: number, narration = ''): number[] {
+  if (!lines?.length || times?.length !== lines.length || labels.length < 2) return cueTimes(labels, narration || (lines ?? []).map((l) => l.en).join(' '), dur);
+  const toks = lines.map((l) => l.en.split(/\s+/).map(stem));
+  let from = 0;
+  const found = labels.map((l) => {
+    const keys = l.split(/\s+/).map(stem).filter((k) => k.length >= 4 && !STOP.has(k));
+    if (!keys.length) return NaN;
+    for (let i = from; i < lines.length; i++) if (toks[i].some((t) => keys.some((k) => t.startsWith(k.slice(0, Math.min(k.length, 5)))))) { from = i; return times[i].a + 0.2; }
+    return NaN;
+  });
+  if (found.filter((x) => Number.isFinite(x)).length < Math.ceil(labels.length / 2)) return cueTimes(labels, narration || lines.map((l) => l.en).join(' '), dur);
+  const even = revealTimes(labels.length, dur); const hi = dur * 0.9;
+  const out = found.map((x, i) => (Number.isFinite(x) ? x : even[i]));
+  for (let i = 0; i < out.length; i++) { out[i] = Math.max(0.5, Math.min(hi, out[i])); if (i && out[i] <= out[i - 1]) out[i] = out[i - 1] + 0.3; }
+  return out.map((x) => Math.round(x * 100) / 100);
+}
+
+/**
+ * Calm movement (brief 03 §3.5 item 3): the one-hand loop by default; another pose only when neither of the last two
+ * presenter slides had one. Answers "more gestures" (PT-0184) and "too much movement" (PT-0583) together.
+ */
+export function calmPoses(wanted: string[], calm: string): string[] {
+  const out: string[] = [];
+  for (const w of wanted) { const recent = out.slice(-2); out.push(w !== calm && recent.some((p) => p !== calm) ? calm : w); }
+  return out;
+}
+/** `presenter_track`: slides where the plan puts the presenter on screen but there is no side or no known pose to draw (PT-0040). */
+export function presenterGaps(slides: Slide[], poseIds: string[], presenter: string): { n: number; why: string }[] {
+  if (presenter === 'none') return [];
+  const out: { n: number; why: string }[] = [];
+  for (const s of slides) {
+    if (s.avatar?.side === 'none') continue;
+    if (!s.avatar) out.push({ n: s.n, why: 'no presenter plan' });
+    else if (!poseIds.includes(s.avatar.pose)) out.push({ n: s.n, why: `unknown pose “${s.avatar.pose}”` });
+  }
+  return out;
+}
+
+/* -------------------------------- lip-sync -------------------------------- */
+
+/** The lip-sync engine the server offers (LIPSYNC_ENGINE in .env). Only LatentSync is built in. */
+export type LipSyncEngine = 'latentsync' | 'none';
+export const asLipSyncEngine = (v: unknown): LipSyncEngine => (String(v ?? '').trim().toLowerCase() === 'latentsync' ? 'latentsync' : 'none');
+/** Seconds of silence after the speech: LatentSync works in fixed chunks and cuts the last syllable without it (guide 03_5). */
+export const LIPSYNC_TAIL = 1.5;
+/** Whether this video's presenter gets lip-synced clips: an engine is set, a presenter is chosen, the lecturer did not switch it off. */
+export const lipSyncOn = (style: VideoStyle, engine: LipSyncEngine) => engine === 'latentsync' && style.presenter !== 'none' && style.lipSync !== false;
+/** Which presenter loop a slide uses ("arman/explain_one"); a clip made from another loop must be made again. */
+export const lipSyncPose = (style: VideoStyle, s: Slide) => `${style.presenter}/${s.avatar?.pose ?? ''}`;
+/** Slides on which the presenter is visible and whose lip-synced clip is missing or was made from another pose or audio. */
+export function lipSyncTodo(slides: Slide[], style: VideoStyle, engine: LipSyncEngine) {
+  if (!lipSyncOn(style, engine)) return [];
+  return slides.filter((s) => s.avatar && s.avatar.side !== 'none'
+    && !(s.lipSync && s.lipSync.mode === 'latentsync' && s.lipSync.pose === lipSyncPose(style, s) && !!s.audioUrl && s.lipSync.audio === s.audioUrl && s.voiceId === style.voice.id));
+}
+
+/**
+ * One slide's lip-synced presenter on the video: keyed, framed, moved to start with its slide and shown only during
+ * the slide. The clip runs a little longer than the slide (it has 1.5 s of silence at the end); the rest is cut.
+ */
+export function lipSyncOverlay(o: { idx: number; prev: string; key: string; frame: string; pos: { x: number; y: number }; start: number; dur: number; tag: string }) {
+  const a = o.start.toFixed(3); const b = (o.start + o.dur - 0.001).toFixed(3);
+  return {
+    lines: [
+      `[${o.idx}:v]${o.key},${o.frame},format=yuva420p,setpts=PTS-STARTPTS+${a}/TB[${o.tag}]`,
+      `[${o.prev}][${o.tag}]overlay=x=${o.pos.x}:y=${o.pos.y}:eof_action=pass:enable='between(t,${a},${b})'[${o.tag}o]`,
+    ],
+    prev: `${o.tag}o`,
+  };
+}
+
+/** What making a video will use: paid calls (voice, pictures, text, lip-sync) and work done on this computer. */
+export function videoUnits(v: { slides: Slide[] }, style: VideoStyle, engine: LipSyncEngine = 'none') {
   const voiceSlides = v.slides.filter((s) => !s.audioUrl || s.voiceId !== style.voice.id);
   const pictures = style.mode === 'image' ? v.slides.filter((s) => s.block !== 'case' && !s.imageUrl).length : 0;
+  const lips = lipSyncTodo(v.slides, style, engine);
   return {
     voiceClips: voiceSlides.length,
     voiceChars: voiceSlides.reduce((a, s) => a + s.narration.length, 0),
     pictures,
     subtitleCalls: v.slides.some((s) => !s.subtitle) || voiceSlides.length ? 1 : 0,
+    lipSyncClips: lips.length,
+    lipSyncSec: Math.round(lips.reduce((a, s) => a + (s.audioSec || estSec(s)) + LIPSYNC_TAIL, 0)),
   };
 }
 /** Rough units for a video that has no plan yet (from the course's length setting). */
-export function plannedUnits(minutes: number, style: VideoStyle, withCase: boolean) {
+export function plannedUnits(minutes: number, style: VideoStyle, withCase: boolean, engine: LipSyncEngine = 'none') {
   const slides = 8 + (withCase ? 5 : 0);
   const chars = Math.round(minutes * WPM * 6.1 + (withCase ? 5 * 38 * 6.1 : 0));
-  return { slides, voiceClips: slides, voiceChars: chars, pictures: style.mode === 'image' ? 8 : 0, textCalls: 3 + (withCase ? 2 : 0) };
+  // the presenter is off on the title and summary slides, so about two slides fewer get a lip-synced clip
+  const lipSyncClips = lipSyncOn(style, engine) ? Math.max(0, slides - 2) : 0;
+  const lipSyncSec = lipSyncClips ? Math.round((minutes * 60 * lipSyncClips) / slides + lipSyncClips * LIPSYNC_TAIL) : 0;
+  return { slides, voiceClips: slides, voiceChars: chars, pictures: style.mode === 'image' ? 8 : 0, textCalls: 3 + (withCase ? 2 : 0), lipSyncClips, lipSyncSec };
 }

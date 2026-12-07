@@ -20,7 +20,7 @@ export function FinalPartsModal({ doc, open, onClose }: { doc: CourseDoc; open: 
     <Modal open={open} onClose={onClose} title="Final assessment parts" width={760}
       footer={<><span className={total === target ? 'muted' : 'field-error'} style={{ marginRight: 'auto', fontSize: 13 }}>{sel.length} part{sel.length === 1 ? '' : 's'} · {total} of {target} points{total !== target ? ` (must add up to ${target})` : ''}</span><button className="btn btn--primary" onClick={onClose}>Done</button></>}>
       <div className="stack" style={{ gap: 12 }}>
-        <p className="secondary" style={{ margin: 0 }}>The last week holds only the final assessment ({target} of 100 points). Choose its parts here: switch a part off to remove it, set its points, and choose what it looks like. The AI creates each part in step 7 from this.</p>
+        <p className="secondary" style={{ margin: 0 }}>The last week holds only the final assessment ({target} of 100 points). Modules 7 to 11 each used one main part worth all {target} points (one used two). Switch one part on: it takes all {target} points. Choose a second part only when you want a split, and set the points of each. The AI creates each part in step 7 from this.</p>
         {doc.final.branches.map((b) => <Part key={b.kind} doc={doc} kind={b.kind} onPatch={patch} />)}
         {doc.outline?.approved && <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>The outline is approved: switching parts or changing points counts as a change to approve again in step 4.</p>}
       </div>

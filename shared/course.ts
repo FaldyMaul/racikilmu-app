@@ -7,7 +7,7 @@ import type { Scene } from './casekit.ts';
 export type BuildState = 'NOT_STARTED' | 'GENERATING' | 'DRAFT' | 'IN_REVIEW' | 'CHANGES_REQUESTED' | 'APPROVED' | 'FAILED';
 export type Bloom = 'Remember' | 'Understand' | 'Apply' | 'Analyze' | 'Evaluate' | 'Create';
 export type ItemType =
-  | 'reading_material' | 'glossary' | 'video_lecture' | 'interactive_quiz' | 'guided_activity'
+  | 'week_overview' | 'reading_material' | 'glossary' | 'video_lecture' | 'interactive_quiz' | 'guided_activity'
   | 'interactive_poll' | 'discussion_forum' | 'embedded_interactive_app'
   | 'capstone_project' | 'spoken_interview' | 'case_study' | 'enrichment_assessment';
 
@@ -109,7 +109,21 @@ export interface Item {
   description: string;        // what the item must cover
   sources: string[];          // source ids
   why?: string;               // what this item does for students this week (why it is in the mix)
+  /** Its job in the week, from the fixed list of its type (brief 07; shared/outline.ts JOBS). Missing on older outlines: the type's default. */
+  job?: ItemJob;
+  /** The week's core concepts it serves (ids of Week.coreConcepts). */
+  concepts?: string[];
+  /** A poll before the reading (warm-up) or after the videos. */
+  position?: 'before' | 'after';
+  /** A forum that builds on this week's poll ("you chose A in the poll; defend it"). */
+  followsPoll?: boolean;
 }
+
+/** What an item does for students in its week (brief 07). A video is never a summary of the reading. */
+export type ItemJob = 'overview' | 'prepare' | 'term_pairs' | 'demonstration' | 'worked_case' | 'decision_walkthrough' | 'visual_explainer'
+  | 'practice' | 'apply_method' | 'decide' | 'misconception_check' | 'argue' | 'apply_to_own_business' | 'check';
+/** One of the 2-3 ideas a week is about, with the English term the video will say. */
+export interface CoreConcept { id: string; name: string; en?: string; oneLine: string }
 
 export interface Week {
   week: number;
@@ -121,6 +135,10 @@ export interface Week {
   finalWeek: boolean;
   items: Item[];
   mixWhy?: string;            // why this week has this mix of items (plain words, for the lecturer)
+  /** The 2-3 core concepts of the week (brief 07). Missing on outlines planned before them. */
+  coreConcepts?: CoreConcept[];
+  /** 0-3 things a beginner must know before this week. */
+  prerequisites?: string[];
 }
 
 export interface OutlineChange { id: string; at: string; text: string; itemKey?: string }
@@ -145,11 +163,81 @@ export interface ItemSuggestion {
 export interface Check { id: string; name: string; what: string; ok: boolean; level: 'ok' | 'check' | 'fix'; detail: string; itemKeys?: string[] }
 export interface Finding { severity: 'fix' | 'check' | 'note'; itemKey?: string; text: string }
 
+/** One concept of the course with the words students meet for it (brief 01: one term per concept). */
+export interface CourseTerm {
+  term: string;               // the word students read (Indonesian, or English when keepEnglish)
+  en?: string;                // the English term exactly as the English video says it (D1)
+  definition: string;         // one plain sentence
+  firstWeek: number;          // the week students first meet it
+  keepEnglish?: boolean;      // practitioners say it in English (e.g. startup): never translated
+}
+
+/** A written item. After writing, a polish pass edits the wording; it is kept only when every fact survived. */
+export interface ContentItem {
+  markdown: string;
+  words: number;
+  generatedAt: string;
+  /** hash of the first draft, so the lecturer can see that a polish happened */
+  draftHash?: string;
+  /** the last polish or "make simpler" pass: kept, or the first text kept because facts changed (lost lists them) */
+  polish?: { at: string; kept: boolean; lost?: string[]; why?: string; simpler?: boolean; draftWords?: number };
+  /** Pictures the server drew for a reading (brief 02): the markdown holds the image lines; this is their data. */
+  visuals?: ReadingVisual[];
+  /** Formulas of a reading as data, so the worked calculation can be recomputed (brief 02). */
+  formulas?: FormulaDoc[];
+  /** A poll as structured data (brief 06); the markdown is rendered from it. */
+  poll?: PollDoc;
+  /** The instruction printed next to a forum's reply box (brief 06). */
+  replyPrompt?: string;
+  /**
+   * Where the examples come from (brief 08; AGENTS.md: provenance is machine metadata): openings of imagined situations
+   * ("Bayangkan …") and how many cited sources or real cases the text names. Never shown to students; stamped by the QC run.
+   */
+  examples?: { imagined: string[]; cited: number };
+}
+
+/** One picture in a reading: a diagram, chart, steps, table or an admitted figure, with its caption and alt text. */
+export interface ReadingVisual {
+  after: string;              // the exact heading it follows
+  kind: 'diagram' | 'table' | 'bars' | 'line' | 'steps' | 'figure';
+  title: string;              // caption
+  alt: string;                // one sentence for screen readers
+  diagram?: Diagram;
+  table?: { head: string[]; rows: string[][] };
+  series?: Datum[];
+  unit?: string;
+  steps?: string[];
+  figureSourceId?: string;
+  file?: string;              // file name under content/figures (not for tables)
+}
+/** A formula with one worked example, as data (brief 02 §3.4). */
+export interface FormulaDoc {
+  name: string;
+  question: string;           // the business question it answers
+  expression: string;         // "Runway (bulan) = Saldo kas ÷ Burn rate bulanan", symbols as in variables
+  variables: { symbol: string; meaning: string; unit?: string }[];
+  example: { inputs: Record<string, number>; steps: string[]; result: number; unit?: string };
+}
+/** A poll (brief 06): what students see, and what is shown only after they vote. */
+export interface PollDoc {
+  kind: 'opinion' | 'check';
+  scenario: string;
+  question: string;
+  options: { text: string; reveal: string; best?: boolean }[];
+  reasonPrompt: string;
+  afterVote: string;
+  lecturerNotes: string;
+}
+/** A sentence a first-year student from any major would read twice, with a simpler version (second review). */
+export interface PlainFinding { itemKey: string; sentence: string; simpler: string }
+/** A term used before it is explained, or a glossary term the reading never explains (second review). */
+export interface TermFinding { itemKey: string; term: string; problem: string }
+
 export interface ContentWeek {
   state: BuildState;
-  items: Record<string, { markdown: string; words: number; generatedAt: string }>;
+  items: Record<string, ContentItem>;
   checks?: Check[];
-  review?: { summary: string; findings: Finding[] };
+  review?: { summary: string; findings: Finding[]; plain?: PlainFinding[]; terms?: TermFinding[] };
   approvedAt?: string;
   error?: string;
   /** waiting in line in a "write several weeks" run */
@@ -241,6 +329,9 @@ export interface VideoStyle {
   outro: boolean;
   setupDone: boolean;         // the lecturer confirmed the setup once
   theme?: Theme;              // design system, colour palette and motion of the designed slides
+  /** The presenter's lips follow the voice (LatentSync on fal, a paid step when the video is put together).
+   *  Missing = on when the server has a lip-sync engine (LIPSYNC_ENGINE=latentsync); false = the plain loop. */
+  lipSync?: boolean;
 }
 /** A picture the lecturer can place on the video: built-in logos or their own uploads. */
 export interface AssetDoc { id: string; label: string; url: string; w: number; h: number; builtIn: boolean }
@@ -280,6 +371,17 @@ export interface Slide {
   audioUrl?: string;
   audioSec?: number;
   voiceId?: string;           // the voice the audio was recorded with
+  /** The lip-synced presenter clip of this slide (file lipsync_NN.mp4): made from this pose and this audio. */
+  lipSync?: { key: string; pose: string; audio: string; mode: 'latentsync' | 'test'; at: string };
+  /** Brief 03: the narration sentence by sentence with its Indonesian subtitle; `narration` and `subtitle` are these joined. */
+  lines?: { en: string; id: string }[];
+  /** The text sent to the voice: numbers and money in English words, lecturer respellings applied. Slides and subtitles keep the true spelling. */
+  spoken?: string;
+  /** Start and end (seconds inside this slide's audio) of each sentence, and how they were found. */
+  times?: { a: number; b: number }[];
+  timing?: 'silence' | 'share';
+  /** Sound measured on this slide's voice file (silences and true peak). */
+  sound?: { silences: { from: number; to: number }[]; tp?: number };
 }
 /** One fact of a real case, with the exact words of the reference it comes from. */
 export interface CaseFact { text: string; quote: string; where: string }
@@ -304,7 +406,7 @@ export interface VideoDoc {
   durationSec?: number;
   error?: string;
   style?: VideoStyle;         // only when this video differs from the course style
-  built?: { mode: RenderMode; voiceId: string; presenter: PresenterId | 'none'; at: string };
+  built?: { mode: RenderMode; voiceId: string; presenter: PresenterId | 'none'; lipSync?: 'latentsync' | 'test' | 'off'; /** loudness of the narration in the final file (brief 03) */ audio?: { lufs: number; tp: number }; at: string };
   /** Choices made before planning: worked example and whether to make the video right after the plan is approved. */
   setup?: { caseLook: CaseLook | 'none'; caseFocus?: string; caseId?: string; autoMake: boolean; at: string };
   /** Real cases found in the lecturer's own references for this video's worked example (checked word for word). */
@@ -317,6 +419,8 @@ export interface QuizOption {
   id: string; text: string; correct: boolean;
   /** Why this option is right, or which real misconception makes it tempting and why it is wrong (lecturer only). */
   why?: string;
+  /** What the student reads after picking this option ("Kurang tepat: ... Yang benar memperhitungkan ..."); written for the student. */
+  feedback?: string;
 }
 export interface Question {
   id: string;
@@ -327,17 +431,50 @@ export interface Question {
   text: string;
   options: QuizOption[];
   explanation: string;
+  /** The exact heading of the reading (or the glossary term) where the idea is explained: the "read again" pointer. */
+  materialRef?: string;
+  /** The week that heading is in (a final quiz covers every week). */
+  materialWeek?: number;
   /** The independent AI reviewer's findings (it re-solves the question without the key). */
-  review?: { answer?: string[]; agrees: boolean; notes: string[]; at: string };
+  review?: { answer?: string[]; agrees: boolean; notes: string[]; at: string; guessable?: boolean };
   /** Changed by the lecturer: kept when other questions are improved. */
   edited?: boolean;
 }
 /** How a quiz is written: number of questions, difficulty mix and question types (shares in %), the lecturer's notes. */
 export interface QuizSettings { count: number; easy: number; medium: number; hard: number; mc: number; tf: number; multi: number }
 export const QUIZ_DEFAULTS: QuizSettings = { count: 10, easy: 40, medium: 40, hard: 20, mc: 60, tf: 20, multi: 20 };
-export interface QuizWeek { state: BuildState; questions: Question[]; checks?: Check[]; approvedAt?: string; error?: string; settings?: QuizSettings }
+export interface QuizWeek {
+  state: BuildState; questions: Question[]; checks?: Check[]; approvedAt?: string; error?: string; settings?: QuizSettings;
+  /** Counts each time the quiz is written: with the course and week it seeds the answer-key sequence (brief 04). */
+  keyVersion?: number;
+}
 
 export type FinalKind = 'capstone_project' | 'spoken_interview' | 'case_study' | 'enrichment_assessment';
+
+/** One idea that earns marks in an answer: its meaning in a plain sentence and the many ways students may say it (brief 05). */
+export interface GradingConcept { id: string; meaning: string; accepted: string[]; points: number; required: boolean; week?: number /* the week that taught it (lecturer guide only) */ }
+/** A number a student may give, with the equivalent ways to write it ("4 sampai 6", "Rp12,5 juta", "12.500.000"). */
+export interface GradingNumber { label: string; value: number; tolerance: number; unit?: string; acceptedForms: string[] }
+/** How one sub-question (one labelled answer field) is marked: by meaning, not by words. Stored as data; the guides are rendered from it. */
+export interface GradingPart {
+  ref: string;                  // "1a", "1b", "2a": the label of the answer field
+  question?: string;            // the sub-question as the student reads it (copied from the brief)
+  points: number;
+  minutes: number;              // how long a student needs (reading the case included)
+  concepts: GradingConcept[];
+  numbers?: GradingNumber[];
+  partialCredit: string;        // how to give part marks, in plain words
+  notCredit: string[];          // what earns nothing: key words listed without reasoning, copying the case text
+  examples: { answer: string; score: number; why: string }[];   // a full, a partial and a weak sample answer
+  feedback: { conceptId: string; ifMissing: string }[];         // the sentence the student sees when an idea is missing
+}
+/** One test answer of "Test the marking": what kind it is, what the spec scored it, and whether that fits. */
+export interface MarkingRow {
+  ref: string; kind: 'paraphrase' | 'synonyms' | 'order' | 'partial' | 'stuffed' | 'offtopic';
+  answer: string; score: number; max: number; reason: string; ok: boolean;
+}
+export interface MarkingTest { at: string; hash: string; rows: MarkingRow[]; ok: boolean; error?: string }
+
 export interface FinalBranch {
   kind: FinalKind;
   label: string;
@@ -352,9 +489,20 @@ export interface FinalBranch {
   notes?: string;             // the lecturer's notes for the AI when it creates this part
   /** Lecturer only: model answers and marking notes, or the examiner's question bank (never in the student package). */
   guide?: string;
+  /** Lecturer only: what an excellent answer adds, common mistakes, marking notes. The guide is rendered from `grading` plus these notes. */
+  guideNotes?: string;
+  /** How each sub-question is marked (written parts: case study, capstone, written enrichment task). */
+  grading?: GradingPart[];
+  /** The last "Test the marking" run: six test answers per sub-question, graded with the spec. */
+  markingTest?: MarkingTest;
+  /** Minutes the students have for the whole part (the instructions say the same). */
+  timeAllowed?: number;
+  /** The lecturer chose a hand-in as files (a pitch deck, a spreadsheet): one file per milestone. Default: answers on the web. */
+  fileHandIn?: boolean;
   /** Auto-marked questions, when the part is an online quiz (same editor and checks as the weekly quizzes). */
   questions?: Question[];
   quizSettings?: QuizSettings;
+  keyVersion?: number;        // see QuizWeek.keyVersion
   checks?: Check[];
   edited?: boolean;           // changed by the lecturer since the AI created it
   error?: string;
@@ -412,11 +560,13 @@ export interface CourseProfile {
   maxMinutes: number;
   voiceLanguage: 'en-US' | 'id-ID';
   subtitleLanguage: 'id-ID' | 'en-US';
-  presenter: false;           // lip-synced presenter is switched off for now
+  presenter: boolean;         // the presenter appears in the videos (on by default, decision D2); each video can still choose "No presenter"
   weeklyQuizPct: number;
   finalPct: number;
   voiceId: string;
   videoWeeks?: number[];      // weeks whose videos are made in this round; empty or missing = all weeks
+  /** Most student words in one week across the written items (brief 07; default 2,800). */
+  maxWeekWords?: number;
 }
 
 export interface CourseDoc {
@@ -450,12 +600,33 @@ export interface CourseDoc {
   decisions: Decision[];
   jobs: JobDoc[];
   assistant: AssistantMessage[];
-  usage: { llmCalls: number; llmCostUsd: number; images: number; speechClips: number };
+  usage: { llmCalls: number; llmCostUsd: number; images: number; speechClips: number; lipSyncClips?: number };
   exports?: { at: string; packages: { id: string; label: string; files: number; url: string }[] };
   videoStyle?: VideoStyle;
   assets?: AssetDoc[];        // the lecturer's own uploads (built-in logos come from the library)
   frameworks?: FrameworkDoc[];
   facts?: FactDoc[];
+  /** The course term list: one term per concept, filled from approved glossaries and edited by the lecturer. */
+  terms?: CourseTerm[];
+  /** Brief 03: how the voice should say a name ("Yogyakarta" → "Jog-ja-kar-ta"). Used in the spoken text only. */
+  pronunciation?: Record<string, string>;
+  /** Brief 08: the lecturer's "Looked at" ticks on QC rows (key → who and when). */
+  qcAck?: Record<string, { at: string; by: string }>;
+  /** The course start page "Mulai di sini" (brief 07): written after the outline is approved. */
+  courseOverview?: CourseOverview;
+}
+
+/** The course start page: what the module is for, the week map, how each kind of item works, the final, the time. */
+export interface CourseOverview {
+  markdown: string;
+  words: number;
+  generatedAt: string;
+  state: BuildState;
+  approvedAt?: string;
+  error?: string;
+  checks?: Check[];
+  /** the outline version it was built from (a later outline makes it out of date) */
+  outlineVersion?: number;
 }
 
 export interface CourseSummary {

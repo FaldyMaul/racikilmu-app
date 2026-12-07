@@ -49,8 +49,8 @@ export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: 
   const mismatch = presenter && st.voice.id !== presenter.voiceId;
   // on a hosted copy the presenters' clips are not on the server: such a presenter cannot be chosen
   const mins = (doc.profile.minMinutes + doc.profile.maxMinutes) / 2;
-  const u = plannedUnits(mins, st, caseLook !== 'none');
-  const rows = costRows({ prices, planned: false, textCalls: u.textCalls - (caseLook !== 'none' ? 2 : 0), caseLook, voiceClips: u.voiceClips, voiceChars: u.voiceChars, voiceLabel: st.voice.label, pictures: u.pictures, subtitles: doc.profile.subtitleLanguage === 'id-ID', mode: st.mode, presenter: st.presenter });
+  const u = plannedUnits(mins, st, caseLook !== 'none', lib?.lipSync?.engine);
+  const rows = costRows({ prices, planned: false, textCalls: u.textCalls - (caseLook !== 'none' ? 2 : 0), caseLook, voiceClips: u.voiceClips, voiceChars: u.voiceChars, voiceLabel: st.voice.label, pictures: u.pictures, subtitles: doc.profile.subtitleLanguage === 'id-ID', mode: st.mode, presenter: st.presenter, lipSyncClips: u.lipSyncClips, lipSyncSec: u.lipSyncSec, lipSyncTest: lib?.lipSync?.test });
 
   const go = async () => {
     const style = { ...st, setupDone: true };

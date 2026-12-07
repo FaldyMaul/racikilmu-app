@@ -7,7 +7,8 @@ import { CSS } from '@dnd-kit/utilities';
 import { ArrowRight, Clock, Filter, GripVertical, LayoutGrid, Plus, Quote, RefreshCw, SlidersHorizontal, Sparkles, Stamp, Table2, TriangleAlert, Undo2, Wand2 } from 'lucide-react';
 import { Empty, Modal, Page, Segmented, Tip, TypeBadge, ease } from '../../components/ui';
 import { LockedStep, StepFooter, StepHead, useCourse, useCourseBase } from '../../components/guide/StepGuide';
-import type { Check, CourseDoc, Item, ItemType, Week } from '../../../shared/course.ts';
+import type { Check, CoreConcept, CourseDoc, Item, ItemType, Week } from '../../../shared/course.ts';
+import { JOB_LABEL, jobOf, plannedWithConcepts, pollPosition } from '../../../shared/outline.ts';
 import { journey } from '../../../shared/journey.ts';
 import { api, isBusy, useApp } from '../../store/app';
 import { NotesForAI } from '../../components/guide/NotesForAI';
@@ -41,9 +42,10 @@ export function Outline() {
   const plan = () => { setNotes(doc.aiNotes?.outline ?? ''); setPlanOpen(true); };
   const runPlan = async () => { setPlanOpen(false); await act(doc.id, 'POST', '/outline/generate', { notes }); };
   const changed = new Set(o?.changes.map((c) => c.itemKey).filter(Boolean));
+  const picked = doc.final.branches.filter((b) => b.selected);
   const planModal = (
     <Modal open={planOpen} onClose={() => setPlanOpen(false)} title={o ? 'Plan the weeks again' : 'Plan the weeks'} width={680}
-      footer={<><button className="btn btn--ghost" onClick={() => setPlanOpen(false)}>Cancel</button><button className="btn btn--accent" onClick={runPlan}><Wand2 />{o ? 'Plan again' : 'Plan the weeks'}</button></>}>
+      footer={<><button className="btn btn--ghost" onClick={() => setPlanOpen(false)}>Cancel</button><button className="btn btn--accent" onClick={runPlan} disabled={!picked.length} title={picked.length ? undefined : 'Pick the final assessment part first'}><Wand2 />{o ? 'Plan again' : 'Plan the weeks'}</button></>}>
       <div className="stack" style={{ gap: 16 }}>
         <div><strong>What happens</strong>
           <ul className="what-list">
@@ -52,6 +54,11 @@ export function Outline() {
             <li>The last week holds only the final assessment. Takes 1 to 2 minutes ({doc.weeksCount} AI text calls).{o ? ' It replaces the current plan; use Undo to go back.' : ''}</li>
           </ul>
         </div>
+        <section className="card card--pad" data-tone={picked.length ? undefined : 'warning'} aria-label="Final assessment part">
+          <strong>The final assessment: {picked.length ? picked.map((b) => `${b.label} (${b.points} points)`).join(' + ') : 'pick a part first'}</strong>
+          <p className="secondary" style={{ margin: '4px 0 8px' }}>Modules 7 to 11 each used one main part worth all {doc.profile.finalPct} points. Week {doc.weeksCount} is planned around the part you pick.</p>
+          <button className="btn" type="button" onClick={() => setFinalOpen(true)}>{picked.length ? 'Change the part' : 'Pick the part'}…</button>
+        </section>
         <NotesForAI step="outline" value={notes} onChange={setNotes} />
       </div>
     </Modal>
@@ -64,6 +71,7 @@ export function Outline() {
       <ErrorNote text={lastError(doc, 'outline')} />
       {!busy && <div className="card"><Empty icon={<Wand2 />} title="Ready to plan the weeks" body="The assistant plans the topic of each week and recommends the items that week needs. Every week has a reading and a quiz; videos, glossary, activities, polls and forums are added only where they help, so weeks differ. You can add notes and tips for the AI first." action={<button className="btn btn--accent btn--lg" onClick={plan}><Wand2 />Plan the weeks</button>} /></div>}
       {planModal}
+      <FinalPartsModal doc={doc} open={finalOpen} onClose={() => setFinalOpen(false)} />
     </Page>
   );
   const flagged = [...flags.byKey.entries()];
@@ -98,7 +106,12 @@ export function Outline() {
             onOpen={(it, w) => { setOpenKey(it.key); setScope(`outline/item/${it.key}`, `Week ${w} › ${it.title}`); }}
             onAsk={(it, w) => { setScope(`outline/item/${it.key}`, `Week ${w} › ${it.title}`); setAssistantOpen(true); }}
             onWeek={(w) => { setWeekInfo(w); setScope(`outline/week/${w.week}`, `Week ${w.week} · ${w.title}`); }}
-            onAdd={async (w, t) => { const r = await act(doc.id, 'POST', '/outline/item', { week: w, type: t }, `${ITEM_TYPES[t].label} added. Fill it in yourself, or let the AI suggest what it could be.`); const added = r?.outline?.weeks.find((x) => x.week === w)?.items.at(-1); if (added) setOpenKey(added.key); }} />
+            onAdd={async (w, t) => {
+              // a new item takes its place in the week's order (brief 07), so find it by its new key
+              const before = new Set(o.weeks.find((x) => x.week === w)?.items.map((i) => i.key));
+              const r = await act(doc.id, 'POST', '/outline/item', { week: w, type: t }, `${ITEM_TYPES[t].label} added. Fill it in yourself, or let the AI suggest what it could be.`);
+              const added = r?.outline?.weeks.find((x) => x.week === w)?.items.find((i) => !before.has(i.key)); if (added) setOpenKey(added.key);
+            }} />
         </div>
       ) : <div className="matrix-wrap"><Coverage doc={doc} onOpen={setOpenKey} /></div>}
 
@@ -106,23 +119,101 @@ export function Outline() {
       <ItemEditor doc={doc} itemKey={openKey} onClose={() => setOpenKey(null)} flags={openKey ? flags.byKey.get(openKey) : undefined} onFinal={() => setFinalOpen(true)} />
       {planModal}
       <FinalPartsModal doc={doc} open={finalOpen} onClose={() => setFinalOpen(false)} />
-      <Modal open={!!weekInfo} onClose={() => setWeekInfo(null)} title={weekInfo ? `Week ${weekInfo.week}: ${weekInfo.title}` : ''} width={660}
-        footer={<><button className="btn" onClick={() => { setAssistantOpen(true); setWeekInfo(null); }}><Sparkles />Ask or change this week with the assistant</button><button className="btn btn--primary" onClick={() => setWeekInfo(null)}>Close</button></>}>
-        {weekInfo && (
-          <div className="stack" style={{ gap: 14 }}>
-            <div className="row-wrap"><span className="chip chip--lg" data-tone="warm">{weekInfo.phase}</span><span className="chip chip--lg" title={budgetHelp(doc, weekInfo)}>Student time: {weekInfo.items.reduce((s, i) => s + i.minutes, 0)} of {weekInfo.budget} minutes</span></div>
-            <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>{budgetHelp(doc, weekInfo)}</p>
-            {weekInfo.question && <div className="callout" data-tone="accent"><Quote aria-hidden="true" /><span><strong>This week answers:</strong> {weekInfo.question}</span></div>}
-            {weekInfo.mixWhy && <div className="callout"><Sparkles aria-hidden="true" /><span><strong>Why these items:</strong> {weekInfo.mixWhy}</span></div>}
-            <div><div className="eyebrow">Items ({weekInfo.items.length})</div>
-            <ul className="teach-list" style={{ marginTop: 6 }}>{weekInfo.items.map((i) => <li key={i.key}><button className="teach-row" onClick={() => { setWeekInfo(null); setOpenKey(i.key); }}><TypeBadge type={i.type} compact /><span className="grow"><span className="clamp-2">{i.title}</span>{i.why && <span className="teach-why">{i.why}</span>}</span><span className="muted tabular" style={{ fontSize: 12 }}>{i.minutes} min</span><ArrowRight aria-hidden="true" /></button></li>)}</ul></div>
-            <WeekMapPanel doc={doc} w={weekInfo} onItem={(k) => { setWeekInfo(null); setOpenKey(k); }} />
-          </div>
-        )}
-      </Modal>
+      {/* the week as it is now (an edit in the modal shows at once) */}
+      <WeekModal doc={doc} w={weekInfo ? o.weeks.find((x) => x.week === weekInfo.week) ?? weekInfo : null} onClose={() => setWeekInfo(null)}
+        onItem={(k) => { setWeekInfo(null); setOpenKey(k); }} onAsk={() => { setAssistantOpen(true); setWeekInfo(null); }} />
     </main>
   );
 }
+
+function WeekModal({ doc, w, onClose, onItem, onAsk }: { doc: CourseDoc; w: Week | null; onClose: () => void; onItem: (k: string) => void; onAsk: () => void }) {
+  return (
+    <Modal open={!!w} onClose={onClose} title={w ? `Week ${w.week}: ${w.title}` : ''} width={720}
+      footer={<><button className="btn" onClick={onAsk}><Sparkles />Ask or change this week with the assistant</button><button className="btn btn--primary" onClick={onClose}>Close</button></>}>
+      {w && (
+        <div className="stack" style={{ gap: 14 }}>
+          <div className="row-wrap"><span className="chip chip--lg" data-tone="warm">{w.phase}</span><span className="chip chip--lg" title={budgetHelp(doc, w)}>Student time: {w.items.reduce((s, i) => s + i.minutes, 0)} of {w.budget} minutes</span></div>
+          <p className="muted" style={{ margin: 0, fontSize: 12.5 }}>{budgetHelp(doc, w)}</p>
+          {w.question && <div className="callout" data-tone="accent"><Quote aria-hidden="true" /><span><strong>This week answers:</strong> {w.question}</span></div>}
+          {w.mixWhy && <div className="callout"><Sparkles aria-hidden="true" /><span><strong>Why these items:</strong> {w.mixWhy}</span></div>}
+          {!w.finalWeek && <WeekRoles doc={doc} w={w} onItem={onItem} />}
+          {!plannedWithConcepts(w) && (
+            <div><div className="eyebrow">Items ({w.items.length})</div>
+            <ul className="teach-list" style={{ marginTop: 6 }}>{w.items.map((i) => <li key={i.key}><button className="teach-row" onClick={() => onItem(i.key)}><TypeBadge type={i.type} compact /><span className="grow"><span className="clamp-2">{i.title}</span>{i.why && <span className="teach-why">{i.why}</span>}</span><span className="muted tabular" style={{ fontSize: 12 }}>{i.minutes} min</span><ArrowRight aria-hidden="true" /></button></li>)}</ul></div>
+          )}
+          <WeekMapPanel doc={doc} w={w} onItem={onItem} />
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+/**
+ * The week's role map (brief 07): its 2-3 core concepts, what students should know first, and per item its job and the
+ * concepts it serves. A week planned before core concepts existed gets a button to add them.
+ */
+function WeekRoles({ doc, w, onItem }: { doc: CourseDoc; w: Week; onItem: (k: string) => void }) {
+  const act = useApp((s) => s.act);
+  const [edit, setEdit] = useState(false);
+  const [cs, setCs] = useState<CoreConcept[]>([]);
+  const [pre, setPre] = useState('');
+  const start = () => {
+    setCs(w.coreConcepts?.length ? w.coreConcepts.map((c) => ({ ...c })) : [{ id: '', name: '', oneLine: '' }, { id: '', name: '', oneLine: '' }]);
+    setPre((w.prerequisites ?? []).join('\n')); setEdit(true);
+  };
+  const save = async () => {
+    const r = await act(doc.id, 'PATCH', `/outline/week/${w.week}`, { coreConcepts: cs.filter((c) => c.name.trim()), prerequisites: pre.split('\n').map((x) => x.trim()).filter(Boolean) }, 'Week changed. The change waits for approval in step 4.');
+    if (r) setEdit(false);
+  };
+  const setC = (i: number, k: keyof CoreConcept, v: string) => setCs((a) => a.map((c, j) => (j === i ? { ...c, [k]: v } : c)));
+  const concepts = w.coreConcepts ?? [];
+  const name = (id: string) => concepts.find((c) => c.id === id)?.name ?? id;
+  const ALL: ItemType[] = ['week_overview', 'reading_material', 'glossary', 'interactive_quiz'];
+  if (edit) return (
+    <fieldset className="pf stack" style={{ padding: 14, gap: 10 }}><legend>Core concepts of the week (2 or 3)</legend>
+      {cs.map((c, i) => (
+        <div key={i} className="form-grid" style={{ alignItems: 'end' }}>
+          <div className="field"><label htmlFor={`kc-n${i}`}>Concept {i + 1}</label><input id={`kc-n${i}`} className="input" value={c.name} onChange={(e) => setC(i, 'name', e.target.value)} /></div>
+          <div className="field"><label htmlFor={`kc-e${i}`}>English term (as the video says it)</label><input id={`kc-e${i}`} className="input" value={c.en ?? ''} onChange={(e) => setC(i, 'en', e.target.value)} /></div>
+          <div className="field span-2"><label htmlFor={`kc-l${i}`}>In one sentence</label><input id={`kc-l${i}`} className="input" value={c.oneLine} onChange={(e) => setC(i, 'oneLine', e.target.value)} /></div>
+        </div>
+      ))}
+      <div className="row" style={{ gap: 8 }}>
+        {cs.length < 3 && <button className="btn btn--sm" onClick={() => setCs((a) => [...a, { id: '', name: '', oneLine: '' }])}><Plus />Add a concept</button>}
+        {cs.length > 2 && <button className="btn btn--sm btn--ghost" onClick={() => setCs((a) => a.slice(0, -1))}>Remove the last</button>}
+      </div>
+      <div className="field"><label htmlFor="kc-pre">What students should know first (one per line, at most 3)</label><textarea id="kc-pre" className="textarea" rows={3} value={pre} onChange={(e) => setPre(e.target.value)} /></div>
+      <div className="row" style={{ gap: 8, justifyContent: 'flex-end' }}><button className="btn btn--ghost" onClick={() => setEdit(false)}>Cancel</button><button className="btn btn--primary" onClick={save}>Save</button></div>
+    </fieldset>
+  );
+  if (!concepts.length) return (
+    <div className="callout"><TriangleAlert aria-hidden="true" /><span className="grow">This week was planned before weeks had core concepts, so its items show their usual job. Add 2 or 3 core concepts to check that every item has its own job.</span><button className="btn btn--sm" onClick={start}><Plus />Add core concepts</button></div>
+  );
+  return (
+    <div className="stack" style={{ gap: 10 }}>
+      <div className="row" style={{ justifyContent: 'space-between' }}><div className="eyebrow">Core concepts</div><button className="btn btn--sm btn--ghost" onClick={start}><SlidersHorizontal />Edit</button></div>
+      <ul className="what-list" style={{ margin: 0 }}>{concepts.map((c) => <li key={c.id}><strong>{c.name}</strong>{c.en ? <em> ({c.en})</em> : null}: {c.oneLine}</li>)}</ul>
+      {w.prerequisites?.length ? <p className="muted" style={{ margin: 0, fontSize: 13 }}><strong>Know first:</strong> {w.prerequisites.join('; ')}</p> : null}
+      <div className="eyebrow">Each item's job ({w.items.length} items)</div>
+      <ul className="teach-list" style={{ marginTop: 0 }}>
+        {w.items.map((i) => {
+          const job = jobOf(i);
+          const mine = i.concepts?.length ? i.concepts : ALL.includes(i.type) ? concepts.map((c) => c.id) : [];
+          return (
+            <li key={i.key}><button className="teach-row" onClick={() => onItem(i.key)}>
+              <TypeBadge type={i.type} compact />
+              <span className="grow"><span className="clamp-2">{i.title}</span><span className="teach-why">{job ? JOB_LABEL[job] : 'No job'}{mine.length ? ` · ${mine.map(name).join(', ')}` : ''}{i.type === 'interactive_poll' ? ` · ${pollPosition(i) === 'before' ? 'before the reading' : 'after the videos'}` : ''}{i.followsPoll ? ' · builds on the poll' : ''}</span></span>
+              <span className="muted tabular" style={{ fontSize: 12 }}>{i.minutes} min</span><ArrowRight aria-hidden="true" />
+            </button></li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+/** The kinds of item the "Add" menu offers, in the order of a week. */
+const ADD_TYPES: ItemType[] = ['week_overview', 'reading_material', 'glossary', 'video_lecture', 'embedded_interactive_app', 'guided_activity', 'discussion_forum', 'interactive_poll', 'interactive_quiz'];
 
 /* ======================= what needs a look (the automatic checks, per item) ======================= */
 
@@ -132,6 +223,14 @@ const FLAG_TEXT: Record<string, (n: number) => string> = {
   bloom: () => 'An outcome’s verb is far above or below the item’s Bloom level: change the verb or the level.',
   sources: () => 'Points to none of your files: tick its sources so the AI writes from them.',
   week8: () => 'A lesson in the final week: move it to an earlier week.',
+  // brief 07
+  roles: () => 'Does the same job as another item for one core concept, or repeats the app or the poll. Click the week title to see each item’s job.',
+  order: () => 'Comes earlier than the usual order of a week (overview, reading, glossary, videos, practice, quiz last). Drag it back if that was not on purpose.',
+  forum_weeks: () => 'The course has forums in too many or too few weeks. Keep forums for the weeks with a real trade-off to argue.',
+};
+const FLAG_SUMMARY: Record<string, string> = {
+  bloom: 'with an outcome that does not match their level', sources: 'without a source', outcomes: 'without outcomes', week8: 'lessons in the final week',
+  roles: 'doing the same job as another item', order: 'out of the usual order', forum_weeks: 'forums to look at',
 };
 /** The outline checks (the same ones as step 4), read again whenever the outline changes. */
 function useFlags(doc: CourseDoc | undefined) {
@@ -146,7 +245,7 @@ function useFlags(doc: CourseDoc | undefined) {
     const byKey = new Map<string, Flag[]>(); const parts: string[] = [];
     for (const c of checks) {
       if (c.level === 'ok' || !c.itemKeys?.length || !FLAG_TEXT[c.id]) continue;
-      parts.push(`${c.itemKeys.length} ${c.id === 'bloom' ? 'with an outcome that does not match their level' : c.id === 'sources' ? 'without a source' : c.id === 'outcomes' ? 'without outcomes' : 'lessons in the final week'}`);
+      parts.push(`${c.itemKeys.length} ${FLAG_SUMMARY[c.id] ?? c.name.toLowerCase()}`);
       for (const k of c.itemKeys) byKey.set(k, [...(byKey.get(k) ?? []), { level: c.level as Flag['level'], text: FLAG_TEXT[c.id](c.itemKeys.length) }]);
     }
     return { byKey, summary: parts.join(', ') };
@@ -245,7 +344,7 @@ function Column({ doc, week, index, keys, byKey, changed, flags, reviewOnly, onF
           <button className="btn btn--sm btn--ghost btn--block" aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((v) => !v)}><Plus />Add an item</button>
           <AnimatePresence>{menu && (
             <motion.div role="menu" className="popover" style={{ bottom: 40, left: 0, right: 0 }} initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}>
-              {(Object.keys(ITEM_TYPES) as ItemType[]).slice(0, 8).map((t) => { const d = ITEM_TYPES[t]; const Icon = d.icon; return <button key={t} role="menuitem" className="menu-item" onClick={() => { onAdd(week.week, t); setMenu(false); }}><Icon />{d.label}</button>; })}
+              {ADD_TYPES.filter((t) => t !== 'week_overview' || !week.items.some((i) => i.type === 'week_overview')).map((t) => { const d = ITEM_TYPES[t]; const Icon = d.icon; return <button key={t} role="menuitem" className="menu-item" onClick={() => { onAdd(week.week, t); setMenu(false); }}><Icon />{d.label}</button>; })}
             </motion.div>)}</AnimatePresence>
         </div>
       )}

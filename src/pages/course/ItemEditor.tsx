@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import { ArrowDown, ArrowRight, ArrowUp, BookOpen, Check, Loader2, Plus, SlidersHorizontal, Sparkles, Trash2, TriangleAlert, Wand2 } from 'lucide-react';
 import { Sheet, Tabs, Tip, TypeBadge } from '../../components/ui';
 import { useCourseBase } from '../../components/guide/StepGuide';
-import { citeable, type Bloom, type CourseDoc, type Item } from '../../../shared/course.ts';
+import { citeable, type Bloom, type CourseDoc, type Item, type ItemJob } from '../../../shared/course.ts';
+import { JOBS, JOB_LABEL, jobOf, pollPosition } from '../../../shared/outline.ts';
 import { useApp } from '../../store/app';
 import { BLOOM_ORDER, itemBuilderPath, itemTypeDef } from '../../domain/pipeline';
 import type { Flag } from './Outline';
@@ -72,6 +73,7 @@ function Brief({ doc, item, week }: { doc: CourseDoc; item: Item; week: number }
   useEffect(() => { setD(item.description); setM(String(item.minutes)); }, [item.description, item.minutes]);
   return (
     <div className="stack" style={{ gap: 16 }}>
+      <Role doc={doc} item={item} week={week} />
       <div className="field">
         <div className="row" style={{ justifyContent: 'space-between' }}><label htmlFor="desc">What this item must cover</label><button className="btn btn--sm btn--ghost" onClick={() => ask()}><Sparkles />Ask the assistant</button></div>
         <textarea id="desc" className="textarea" rows={9} value={d} onChange={(e) => setD(e.target.value)} onBlur={() => d !== item.description && patch({ description: d })} />
@@ -85,6 +87,49 @@ function Brief({ doc, item, week }: { doc: CourseDoc; item: Item; week: number }
         </div>
         <div className="field"><label htmlFor="mn">Student time (minutes)</label><input id="mn" className="input tabular" inputMode="numeric" value={m} onChange={(e) => setM(e.target.value)} onBlur={() => Number(m) !== item.minutes && patch({ minutes: Math.max(5, Number(m) || 5) })} /></div>
       </div>
+    </div>
+  );
+}
+
+/** The item's job in the week and the core concepts it serves (brief 07). Only for weeks planned with core concepts. */
+function Role({ doc, item, week }: { doc: CourseDoc; item: Item; week: number }) {
+  const patch = usePatch(doc, item);
+  const w = doc.outline?.weeks.find((x) => x.week === week);
+  const jobs = JOBS[item.type] ?? [];
+  if (!w || w.finalWeek || !jobs.length) return null;
+  const job = jobOf(item);
+  const concepts = w.coreConcepts ?? [];
+  const mine = item.concepts?.length ? item.concepts : ['week_overview', 'reading_material', 'glossary', 'interactive_quiz'].includes(item.type) ? concepts.map((c) => c.id) : [];
+  return (
+    <div className="stack" style={{ gap: 10 }}>
+      <div className="form-grid">
+        <div className="field"><label htmlFor="job">Job in the week</label>
+          <select id="job" className="select" value={job} disabled={jobs.length < 2} onChange={(e) => patch({ job: e.target.value as ItemJob })}>
+            {jobs.map((j) => <option key={j} value={j}>{JOB_LABEL[j]}</option>)}
+          </select>
+          {!item.job && <span className="field-hint">Planned before items had jobs: this is the usual job of this kind of item.</span>}
+        </div>
+        {item.type === 'interactive_poll' && (
+          <div className="field"><label htmlFor="pos">When students take the poll</label>
+            <select id="pos" className="select" value={pollPosition(item)} onChange={(e) => patch({ position: e.target.value as 'before' | 'after' })}>
+              <option value="before">Before the reading (warm-up)</option><option value="after">After the videos</option>
+            </select>
+          </div>
+        )}
+        {item.type === 'discussion_forum' && (
+          <label className="row" style={{ gap: 8, alignSelf: 'end' }}><input type="checkbox" checked={!!item.followsPoll} onChange={(e) => patch({ followsPoll: e.target.checked })} />Builds on this week's poll</label>
+        )}
+      </div>
+      {concepts.length > 0 && (
+        <fieldset className="pf" style={{ padding: 14 }}><legend>Core concepts it serves</legend>
+          <div className="row-wrap" style={{ gap: 6 }}>
+            {concepts.map((c) => {
+              const on = mine.includes(c.id);
+              return <button key={c.id} className="chip chip--lg toggle-chip" aria-pressed={on} onClick={() => patch({ concepts: on ? mine.filter((x) => x !== c.id) : [...mine, c.id] })}>{c.name}{c.en ? <em style={{ marginLeft: 4 }}>({c.en})</em> : null}</button>;
+            })}
+          </div>
+        </fieldset>
+      )}
     </div>
   );
 }

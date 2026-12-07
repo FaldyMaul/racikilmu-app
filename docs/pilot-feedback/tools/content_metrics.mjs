@@ -33,8 +33,17 @@ const beforeDeepening = (md) => md.split(/\n##\s*Pendalaman/i)[0];
 
 function metrics(md) {
   const text = studentPart(md);
-  const prose = text.split(/\n/).filter((l) => l.trim() && !/^\s*([#|>]|[-*]\s|\d+\.\s|!\[)/.test(l)).join(' ');
-  const sents = prose.split(/(?<=[.!?])\s+/).filter((s) => wordsOf(s) > 2);
+  // paragraphs of running prose, as shared/style.ts counts them (QA 2026-12-07): a formula line ("Runway = kas ÷ burn
+  // rate") is not a sentence and a label line ending in ":" stands alone, so they are not joined into one long sentence
+  const units = []; let cur = [];
+  const flush = () => { if (cur.length) units.push(cur.join(' ')); cur = []; };
+  for (const l of text.split(/\r?\n/)) {
+    const t = l.trim();
+    if (!t || /^\s*([#|>]|[-*]\s|\d+[.)]\s|!\[)/.test(l) || (/\s[=≈]\s/.test(t) && !/[.!?]["”)]?$/.test(t))) { flush(); continue; }
+    cur.push(t); if (t.endsWith(':')) flush();
+  }
+  flush();
+  const sents = units.flatMap((u) => u.split(/(?<=[.!?])\s+/)).filter((s) => wordsOf(s) > 2);
   const lens = sents.map(wordsOf);
   const w = wordsOf(text);
   const italics = count(text, /(?<!\*)\*[^*\s][^*\n]*\*(?!\*)|(?<!_)_[^_\s][^_\n]*_(?!_)/g);

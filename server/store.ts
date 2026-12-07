@@ -48,6 +48,7 @@ export function settleInterrupted(doc: CourseDoc) {
   }
   for (const q of Object.values(doc.quizzes ?? {})) if (q.state === 'GENERATING') { q.state = q.questions?.length ? 'IN_REVIEW' : 'FAILED'; }
   for (const b of doc.final?.branches ?? []) if (b.state === 'GENERATING') { b.state = b.markdown ? 'IN_REVIEW' : 'FAILED'; b.error = RESTARTED; }
+  if (doc.courseOverview?.state === 'GENERATING') { doc.courseOverview.state = doc.courseOverview.markdown ? 'IN_REVIEW' : 'FAILED'; doc.courseOverview.error = RESTARTED; }
 }
 
 export const courseDir = (id: string) => join(COURSES, id);

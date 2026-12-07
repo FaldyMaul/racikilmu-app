@@ -1,9 +1,9 @@
 /**
- * fal.ai client: LLM through openrouter/router (DeepSeek), images, speech.
+ * fal.ai client: LLM through openrouter/router (DeepSeek), images, speech, presenter lip-sync (LatentSync).
  * The key is read from .env on the server and never sent to the browser.
  */
-import { writeFile, mkdir } from 'node:fs/promises';
-import { dirname } from 'node:path';
+import { writeFile, mkdir, readFile } from 'node:fs/promises';
+import { basename, dirname } from 'node:path';
 import type { CourseDoc } from '../shared/course.ts';
 import { ENV, SETTINGS, extractJson, sleep } from './util.ts';
 
@@ -130,6 +130,40 @@ export async function speech(doc: CourseDoc | null, text: string, file: string, 
   await download(url, file);
   if (doc) doc.usage.speechClips += 1;
   return Number(res.duration_ms ?? 0) / 1000;
+}
+
+/* ------------------------- files and lip-sync ------------------------- */
+
+const REST = 'https://rest.alpha.fal.ai';
+
+/**
+ * Put a local file on fal's file storage and return its address (the same two calls the official fal clients make:
+ * ask for an upload address, then PUT the bytes). Used for inputs that are too big for a JSON request.
+ */
+export async function uploadFile(file: string, contentType: string): Promise<string> {
+  const bytes = await readFile(file);
+  const init = await fetch(`${REST}/storage/upload/initiate?storage_type=fal-cdn-v3`, {
+    method: 'POST', headers: headers(), body: JSON.stringify({ content_type: contentType, file_name: basename(file) }), signal: AbortSignal.timeout(60_000),
+  });
+  if (!init.ok) throw new AiError(`fal did not accept the file upload (${init.status}): ${(await init.text()).slice(0, 200)}`);
+  const j = await init.json() as { upload_url?: string; file_url?: string };
+  if (!j.upload_url || !j.file_url) throw new AiError('fal gave no upload address for the file');
+  const put = await fetch(j.upload_url, { method: 'PUT', headers: { 'Content-Type': contentType }, body: bytes, signal: AbortSignal.timeout(300_000) });
+  if (!put.ok) throw new AiError(`The file upload to fal failed (${put.status})`);
+  return j.file_url;
+}
+
+/**
+ * Make the presenter's lips follow the speech: fal-ai/latentsync with the presenter loop and the slide's voice
+ * (input format from guide 03_5, used for the Module 10/11 videos). Paid: one call per clip. Writes outFile.
+ */
+export async function lipSync(doc: CourseDoc | null, video: string, audio: string, outFile: string) {
+  const [videoUrl, audioUrl] = await Promise.all([uploadFile(video, 'video/mp4'), uploadFile(audio, 'audio/wav')]);
+  const res = await queueRun(SETTINGS.lipSyncModel, { video_url: videoUrl, audio_url: audioUrl, guidance_scale: 1.0, loop_mode: 'pingpong', seed: 42 }, 900_000);
+  const url = res.video?.url;
+  if (!url) throw new AiError('The lip-sync service returned no video');
+  await download(url, outFile);
+  if (doc) doc.usage.lipSyncClips = (doc.usage.lipSyncClips ?? 0) + 1;
 }
 
 /** Clone a voice from a short recording (sent as a data URI; nothing is stored on fal beyond the job). */

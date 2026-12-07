@@ -286,9 +286,9 @@ function usePreview(segs: ReturnType<typeof timeline>, style: VideoStyle, n: num
 /* ------------------------------ make dialog ------------------------------ */
 
 function MakeModal({ open, onClose, doc, v, style, onGo }: { open: boolean; onClose: () => void; doc: CourseDoc; v: VideoDoc; style: VideoStyle; onGo: () => void }) {
-  const prices = usePrices(doc.id);
-  const u = videoUnits(v, style);
-  const rows = costRows({ prices, planned: true, textCalls: 0, caseLook: 'none', voiceClips: u.voiceClips, voiceChars: u.voiceChars, voiceLabel: style.voice.label, pictures: u.pictures, subtitles: u.subtitleCalls > 0, mode: style.mode, presenter: style.presenter });
+  const prices = usePrices(doc.id); const { lib } = useLibrary();
+  const u = videoUnits(v, style, lib?.lipSync?.engine);
+  const rows = costRows({ prices, planned: true, textCalls: 0, caseLook: 'none', voiceClips: u.voiceClips, voiceChars: u.voiceChars, voiceLabel: style.voice.label, pictures: u.pictures, subtitles: u.subtitleCalls > 0, mode: style.mode, presenter: style.presenter, lipSyncClips: u.lipSyncClips, lipSyncSec: u.lipSyncSec, lipSyncTest: lib?.lipSync?.test });
   const mins = Math.max(2, Math.round(v.slides.length * (style.mode === 'html' ? 0.35 : 0.2) + (u.pictures ? 2 : 0) + (u.voiceClips ? 1 : 0) + 1.5));
   return (
     <Modal open={open} onClose={onClose} title="Make the video" width={640}

@@ -4,11 +4,11 @@
  * "add a question" bar. Used for weekly quizzes ("w3") and a final part that is an online quiz ("final-<kind>").
  */
 import { useEffect, useMemo, useState } from 'react';
-import { Check, ChevronDown, Lightbulb, Pencil, Plus, Sparkles, Trash2, TriangleAlert, Wand2, X } from 'lucide-react';
+import { BookOpen, Check, ChevronDown, Lightbulb, Pencil, Plus, Shuffle, Sparkles, Trash2, TriangleAlert, Wand2, X } from 'lucide-react';
 import { Modal } from '../../components/ui';
 import { NotesForAI } from '../../components/guide/NotesForAI';
 import { QUIZ_DEFAULTS, type Check as CheckT, type CourseDoc, type Question, type QuizSettings } from '../../../shared/course.ts';
-import { cleanSettings, flagsOf, planCounts } from '../../../shared/quiz.ts';
+import { cleanSettings, flagsOf, materialRefs, planCounts, sequenceOf } from '../../../shared/quiz.ts';
 import { useApp } from '../../store/app';
 import { subTitle } from './ItemEditor';
 
@@ -53,6 +53,7 @@ export function QuizSetupModal({ open, onClose, title, initial, onWrite, allWeek
           <ul className="what-list">
             <li>{lead}</li>
             <li>Wrong options are the real mistakes students make, each with the reason it is tempting; the correct answer is not the longest; no "all of the above".</li>
+            <li>Every option gets a sentence for the student who picks it, and every question points to the heading in the materials to read again. The correct answers follow a sequence of their own for this quiz.</li>
             <li>A second AI then solves every question <b>without the answer key</b>. Where it chooses differently, the question is flagged for you.</li>
             <li>You can edit every question, add or delete questions, and let the AI rewrite or improve the flagged ones. Nothing is approved until you approve it.</li>
             <li className="muted">Two AI text calls (a few cents).</li>
@@ -103,7 +104,7 @@ export function QuestionCard({ doc, bankRef, q, n, checks, competencies, busy, l
           </div>
         )}
       </div>
-      {(flags.length > 0 || (q.review && (!q.review.agrees || q.review.notes.length))) && (
+      {(flags.length > 0 || (q.review && (!q.review.agrees || q.review.notes.length > 0))) && (
         <div className="q-flags">
           <TriangleAlert aria-hidden="true" />
           <ul>
@@ -117,12 +118,13 @@ export function QuestionCard({ doc, bankRef, q, n, checks, competencies, busy, l
       <ul className="options">{q.options.map((o) => (
         <li key={o.id} data-correct={o.correct || undefined}>
           <span className="opt-id">{o.id}</span>
-          <span className="grow">{o.text || <em className="muted">empty</em>}{open && o.why && <span className="opt-why">{o.correct ? 'Why it is right: ' : 'Why it is tempting: '}{o.why}</span>}</span>
+          <span className="grow">{o.text || <em className="muted">empty</em>}{open && o.feedback && <span className="opt-why"><b>Student reads: </b>{o.feedback}</span>}{open && o.why && <span className="opt-why">{o.correct ? 'Why it is right (for you): ' : 'Why it is tempting (for you): '}{o.why}</span>}</span>
           {o.correct ? <span className="chip" data-tone="success"><Check />Correct</span> : <X aria-hidden="true" className="opt-x" />}
         </li>
       ))}</ul>
       <button className="q-expl-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide' : 'Show'} the explanation and the reasons<ChevronDown aria-hidden="true" style={{ rotate: open ? '180deg' : '0deg' }} /></button>
       {open && <p className="q-expl">{q.explanation || <em className="muted">No explanation yet.</em>}</p>}
+      {open && <p className="q-expl"><BookOpen aria-hidden="true" style={{ width: 14, verticalAlign: '-2px' }} /> <b>Read again:</b> {q.materialRef ? `${q.materialRef}${q.materialWeek ? ` (week ${q.materialWeek})` : ''}` : <em className="muted">no heading yet</em>}</p>}
       {ai && (
         <div className="q-ai">
           <input className="input" value={note} onChange={(e) => setNote(e.target.value)} placeholder="What should change? e.g. make it a calculation with the coffee-shop numbers" maxLength={600} />
@@ -137,6 +139,8 @@ export function QuestionCard({ doc, bankRef, q, n, checks, competencies, busy, l
 /** Edit a question by hand: the question, the options, which are correct, why, the explanation, level and part. */
 function QuestionEditor({ doc, q, n, competencies, onSave, onCancel }: { doc: CourseDoc; q: Question; n: number; competencies: string[]; onSave: (b: Record<string, unknown>) => void; onCancel: () => void }) {
   const [d, setD] = useState<Question>(() => JSON.parse(JSON.stringify(q)));
+  // the headings this question can point back to (its week's, or every week's for the final quiz)
+  const refs = useMemo(() => (q.materialWeek ? materialRefs(doc, q.materialWeek) : doc.outline!.weeks.filter((w) => !w.finalWeek && competencies.some((c) => w.competencies.includes(c))).flatMap((w) => materialRefs(doc, w.week))), [doc, q.materialWeek, competencies]);
   const tf = doc.language === 'id-ID' ? ['Benar', 'Salah'] : ['True', 'False'];
   const setType = (type: Question['type']) => setD((x) => ({ ...x, type, options: type === 'tf' ? tf.map((t, k) => ({ id: String.fromCharCode(65 + k), text: t, correct: k === (x.options.findIndex((o) => o.correct) === 1 ? 1 : 0) })) : x.type === 'tf' ? ['A', 'B', 'C', 'D'].map((id, k) => ({ id, text: '', correct: k === 0 })) : x.options }));
   const setOpt = (i: number, patch: Partial<Question['options'][number]>) => setD((x) => ({ ...x, options: x.options.map((o, k) => (k === i ? { ...o, ...patch } : patch.correct && x.type !== 'multi' ? { ...o, correct: false } : o)) }));
@@ -165,7 +169,8 @@ function QuestionEditor({ doc, q, n, competencies, onSave, onCancel }: { doc: Co
               <label className="opt-right" title="Correct answer"><input type={d.type === 'multi' ? 'checkbox' : 'radio'} name={`right-${q.id}`} checked={o.correct} onChange={(e) => setOpt(i, { correct: e.target.checked })} /><span className="opt-id">{String.fromCharCode(65 + i)}</span></label>
               <div className="grow stack" style={{ gap: 4 }}>
                 <input className="input" value={o.text} disabled={d.type === 'tf'} onChange={(e) => setOpt(i, { text: e.target.value })} placeholder="Option text" aria-label={`Option ${String.fromCharCode(65 + i)}`} />
-                <input className="input input--sm" value={o.why ?? ''} onChange={(e) => setOpt(i, { why: e.target.value })} placeholder={o.correct ? 'Why it is right (for you, not students)' : 'Which mistake makes it tempting, and why it is wrong'} aria-label={`Reason for option ${String.fromCharCode(65 + i)}`} />
+                <input className="input input--sm" value={o.feedback ?? ''} onChange={(e) => setOpt(i, { feedback: e.target.value })} placeholder={o.correct ? 'What the student reads after picking this' : 'What the student reads: why this is not right and what to think about instead'} aria-label={`Feedback for option ${String.fromCharCode(65 + i)}`} />
+                <input className="input input--sm" value={o.why ?? ''} onChange={(e) => setOpt(i, { why: e.target.value })} placeholder={o.correct ? 'Why it is right (for you, not students)' : 'Which mistake makes it tempting, and why it is wrong (for you)'} aria-label={`Reason for option ${String.fromCharCode(65 + i)}`} />
               </div>
               {d.type !== 'tf' && d.options.length > 3 && <button className="icon-btn" aria-label={`Remove option ${String.fromCharCode(65 + i)}`} onClick={() => setD({ ...d, options: d.options.filter((_, k) => k !== i) })}><X /></button>}
             </li>
@@ -175,9 +180,13 @@ function QuestionEditor({ doc, q, n, competencies, onSave, onCancel }: { doc: Co
         {hint && <p className="field-hint warn"><Lightbulb aria-hidden="true" />{hint}</p>}
       </div>
       <label className="field"><span className="field-label">Explanation (shown after answering; do not name option letters)</span><textarea className="textarea" rows={3} value={d.explanation} onChange={(e) => setD({ ...d, explanation: e.target.value })} /></label>
+      <label className="field"><span className="field-label">Read again (the heading where the idea is explained)</span>
+        <select className="select" value={d.materialRef ?? ''} onChange={(e) => { const r = refs.find((x) => x.heading === e.target.value); setD({ ...d, materialRef: e.target.value, materialWeek: r?.week }); }}>
+          <option value="">No heading</option>{refs.map((r) => <option key={`${r.week}-${r.heading}`} value={r.heading}>{`Week ${r.week}: ${r.heading}${r.kind === 'glossary' ? ' (glossary)' : ''}`}</option>)}
+        </select></label>
       <div className="row" style={{ gap: 8, justifyContent: 'flex-end' }}>
         <button className="btn" onClick={onCancel}>Cancel</button>
-        <button className="btn btn--accent" onClick={() => onSave({ text: d.text, type: d.type, difficulty: d.difficulty, competency: d.competency, explanation: d.explanation, options: d.options.map((o) => ({ text: o.text, correct: o.correct, why: o.why })) })}><Check />Save</button>
+        <button className="btn btn--accent" onClick={() => onSave({ text: d.text, type: d.type, difficulty: d.difficulty, competency: d.competency, explanation: d.explanation, materialRef: d.materialRef ?? '', options: d.options.map((o) => ({ text: o.text, correct: o.correct, why: o.why, feedback: o.feedback })) })}><Check />Save</button>
       </div>
     </article>
   );
@@ -208,6 +217,7 @@ export function QuizTools({ doc, bankRef, questions, checks, busy }: { doc: Cour
   return (
     <>
       <button className="btn" disabled={busy} onClick={() => act(doc.id, 'POST', `/questions/${bankRef}/review`)} title="A second AI solves every question again without the key (after your edits)"><Check />Check every answer</button>
+      <button className="btn" disabled={busy} onClick={() => act(doc.id, 'POST', `/questions/${bankRef}/shuffle`, undefined, 'Answer positions shuffled')} title={`Correct letters now: ${sequenceOf(questions) || 'none'}. Questions you edited stay where they are.`}><Shuffle />Shuffle the answer positions</button>
       {flagged > 0 && <button className="btn" disabled={busy} onClick={() => act(doc.id, 'POST', `/questions/${bankRef}/refine`)} title="Questions you edited yourself are kept"><Sparkles />Improve {flagged} flagged question{flagged > 1 ? 's' : ''}</button>}
     </>
   );

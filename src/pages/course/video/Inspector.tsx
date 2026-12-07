@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Banknote, BookOpen, Building2, Calculator, ChartLine, Check, CircleCheck, Clock, Coins, Copy, Flag, Handshake, Image as ImageIcon, Layers, LayoutTemplate, Lightbulb, Mic, Pause, Play, Plus, Receipt, Rocket, RotateCcw, Scale, Search, ShieldCheck, Sparkles, Store, Target, Trash2, TrendingDown, TrendingUp, TriangleAlert, Upload, UserX, Users, Wallet, Wand2, X, type LucideIcon } from 'lucide-react';
 import type { AssetDoc, CourseDoc, OverlayItem, PresenterId, Slide, SlideItem, VideoDoc, VideoStyle, VoiceChoice } from '../../../../shared/course.ts';
-import { SUB_PRESETS, WPM, defaultLayout, itemsOf } from '../../../../shared/video.ts';
+import { SUB_PRESETS, WPM, defaultLayout, itemsOf, lipSyncOn } from '../../../../shared/video.ts';
 import { Modal } from '../../../components/ui';
 import { api, useApp } from '../../../store/app';
 import { useLibrary, type Library, type LibVoice } from '../../../store/library';
@@ -132,7 +132,19 @@ export function SlidePanel({ doc, v, s, style, onAsk, onMoved, onRegister, flag 
           <button className="chip chip--lg quick" onClick={() => onAsk('Make the title clearer')}><Sparkles />Clearer title</button>
           <button className="chip chip--lg quick" onClick={() => onAsk('Fewer, shorter points')}><Sparkles />Shorter points</button>
         </div>
-        {s.subtitle && <details className="sub-preview"><summary>Indonesian subtitle</summary><p>{s.subtitle}</p></details>}
+        {s.subtitle && (
+          <details className="sub-preview">
+            <summary>Indonesian subtitle{s.lines?.length ? `, ${s.lines.length} sentence${s.lines.length > 1 ? 's' : ''}` : ''}</summary>
+            {s.lines?.length && s.lines.every((l) => l.id) ? (
+              <table className="pairs"><tbody>{s.lines.map((l, i) => (
+                <tr key={i}><td lang="en">{l.en}</td><td lang="id">{l.id}</td>{s.times?.[i] && <td className="num">{s.times[i].a.toFixed(1)} s</td>}</tr>
+              ))}</tbody></table>
+            ) : <p>{s.subtitle}</p>}
+            {s.timing && <p className="hint">{s.timing === 'silence' ? 'Timed from the pauses in the recorded voice.' : 'Timed by sentence length only (no pause found). Listen to this slide with its subtitles.'}</p>}
+          </details>
+        )}
+        <Pronunciation docId={doc.id} value={doc.pronunciation ?? {}} />
+        {s.spoken && s.spoken !== s.narration && <details className="sub-preview"><summary>What the voice reads (numbers in words)</summary><p lang="en">{s.spoken}</p></details>}
       </Section>
 
       <Section title="This slide">
@@ -195,7 +207,7 @@ export function PresenterPanel({ doc, v, s, style, lib, onLook }: { doc: CourseD
               <Choice on={a.frame === 'bust'} onClick={() => set({ frame: 'bust' })}><b>Close-up</b><span>For one big number or a quote</span></Choice>
             </div>
           </Section>
-          <Section title="Gesture" hint="The presenter is a short repeating video clip. The mouth does not move with the voice yet.">
+          <Section title="Gesture" hint={lipSyncOn(style, lib?.lipSync?.engine ?? 'none') ? 'The presenter is a short repeating video clip. When the video is put together, the lips are made to follow the voice.' : 'The presenter is a short repeating video clip. The mouth does not move with the voice.'}>
             <div className="pose-grid">
               {p.poses.map((ps) => (
                 <button key={ps.id} className="pose" data-on={a.pose === ps.id || undefined} aria-pressed={a.pose === ps.id} onClick={() => set({ pose: ps.id })}>
@@ -246,7 +258,7 @@ export function LookPanel({ doc, v, style, lib, onAskVideo }: { doc: CourseDoc; 
         </Section>
       )}
 
-      <Section title="Presenter" hint="A short repeating video of the presenter. The mouth does not move with the voice yet.">
+      <Section title="Presenter" hint="A short repeating video of the presenter. With lip-sync on, the lips follow the voice.">
         <div className="person-grid">
           {lib?.presenters.map((p) => (
             <Choice key={p.id} rec={p.id === 'arman' && p.available !== false} on={style.presenter === p.id} disabled={p.available === false} onClick={() => setStyle({ presenter: p.id, voice: { kind: 'preset', id: p.voiceId, label: `${p.name} voice` } })}>
@@ -256,6 +268,14 @@ export function LookPanel({ doc, v, style, lib, onAskVideo }: { doc: CourseDoc; 
           <Choice on={style.presenter === 'none'} onClick={() => setStyle({ presenter: 'none' })}><span className="person-img none"><UserX aria-hidden="true" /></span><b>No presenter</b><span>Slides only</span></Choice>
         </div>
         {style.presenter !== 'none' && <p className="insp-hint">Choosing a presenter also picks their voice. You can change the voice below.</p>}
+        {style.presenter !== 'none' && (lib?.lipSync?.engine === 'latentsync' ? (
+          <>
+            <label className="switch-row"><input type="checkbox" checked={style.lipSync !== false} onChange={(e) => setStyle({ lipSync: e.target.checked })} /><span>Lips follow the voice (lip-sync)</span></label>
+            <p className="insp-hint">{lib.lipSync.test
+              ? 'Test mode on this computer: stand-in clips are made without AI and the lips do not move.'
+              : 'A paid AI step (LatentSync) for each slide with the presenter, done when the video is put together. Clips are kept and only made again when the voice or the gesture changes.'}</p>
+          </>
+        ) : <p className="insp-hint">Lip-sync is not set up on this server, so the mouth does not move with the voice.</p>)}
       </Section>
 
       <Section title="Voice" action={<button className="btn btn--sm btn--ghost" onClick={() => setCloneOpen(true)}><Mic />Make a custom voice</button>}>
@@ -421,3 +441,23 @@ function PicturePicker({ open, onClose, doc, assets, onPick }: { open: boolean; 
 }
 
 export type { PresenterId };
+
+/** How the voice should say a name ("Yogyakarta = Jog-ja-kar-ta"); used for the spoken text only, slides and subtitles keep the true spelling. */
+function Pronunciation({ docId, value }: { docId: string; value: Record<string, string> }) {
+  const act = useApp((x) => x.act);
+  const text = Object.entries(value).map(([k, v]) => `${k} = ${v}`).join(String.fromCharCode(10));
+  const [t, setT] = useState(text);
+  useEffect(() => setT(text), [text]);
+  const save = () => {
+    const out: Record<string, string> = {};
+    for (const line of t.split(String.fromCharCode(10))) { const [a, ...b] = line.split('='); if (a?.trim() && b.join('=').trim()) out[a.trim()] = b.join('=').trim(); }
+    if (JSON.stringify(out) !== JSON.stringify(value)) act(docId, 'PUT', '/pronunciation', { pronunciation: out });
+  };
+  return (
+    <details className="sub-preview">
+      <summary>How the voice says a name</summary>
+      <p className="hint">One per line: Name = how to say it. Only the voice changes; slides and subtitles keep the true spelling. A slide is recorded again only after you change its text.</p>
+      <textarea className="textarea" rows={3} value={t} onChange={(e) => setT(e.target.value)} onBlur={save} aria-label="Name pronunciations" placeholder="Yogyakarta = Jog-ja-kar-ta" />
+    </details>
+  );
+}

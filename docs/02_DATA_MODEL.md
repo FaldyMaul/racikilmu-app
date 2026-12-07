@@ -60,6 +60,16 @@ erDiagram
 | Week plan | `WeekPlan` | Process 2 | `weeks/week_NN/00_week_NN_manifest.json` |
 | Learning item | `LearningItem` | Process 2, edited on the week board | `weeks/week_NN/items/NN_item_X.Y_<type>.md` + `.json` |
 | Content artifact | `ContentArtifact` | Process 4 (+4.1) | `items/*_final.md`, `html/*_final.html` |
+| Core concept | `CoreConcept` (`Week.coreConcepts`), `Week.prerequisites` | Process 2 (brief 07), edited in the week window | (new) 2–3 per teaching week, ids K1–K3, with the English term the video says |
+| Item role | `Item.job` (`ItemJob`), `Item.concepts`, `Item.position` (poll), `Item.followsPoll` (forum) | Process 2 (brief 07), edited in the item panel | (new) one job per item from a fixed list for its kind; older outlines read the usual job (`jobOf`) |
+| Week overview | item type `week_overview` (key `N.0`) | Built from the outline, no AI (brief 07) | (new) `items/NN_item_N.0_week_overview.md` |
+| Course start page | `CourseOverview` (`CourseDoc.courseOverview`) | 1 text call plus the approved outline (brief 07) | (new) `00-mulai-di-sini.md` in the student and lecturer exports |
+| Reading load | `CourseProfile.maxWeekWords` | New course form, `PUT /max-week-words` | (new) default 2,800 student words per week; the `week_words` check uses it |
+| Course term list | `CourseTerm` (`CourseDoc.terms`) | Approved glossaries, edited by the lecturer (brief 01) | (new) one term per concept: the word students read, the English term the video says, keep-in-English flag, meaning, first week |
+| Polish record | `ContentItem.polish`, `ContentItem.draftHash` | Polish pass after writing, *Make the language simpler* (brief 01) | (new) kept or not, lost facts, draft word count |
+| Example provenance | `ContentItem.examples` | Stamped by the pre-publish checks and the export (brief 08), no AI | (new) openings of imagined situations ("Bayangkan …") and the number of cited sources; machine metadata in `course.json`, never shown to students |
+| Pre-publish checks | `QcRow` (server), `CourseDoc.qcAck` | Deliver step (brief 08) | (new) one row per finding with the place to fix it; "Looked at" ticks with name and time; `qc-report.md`/`.json` in the production package |
+| Plain-language findings | `ContentWeek.review.plain` (`PlainFinding`), `.terms` (`TermFinding`) | Second review (4.1) | (new) hard sentences with a simpler version; terms used before they are explained |
 | Review report | `ReviewReport`, `ReviewFinding` | 1.1, 2.1, 4.1, 5.1, video QA | `*_REVIEW_REPORT.md`, `*_audit_evidence.json` |
 | Video concept | `VideoConcept`, `AgentStepRun` | Process 3 | `storyboard_guides/INDEX_STORYBOARD_GUIDES.md`, `WXX_VYY/*.md` |
 | Storyboard | `Storyboard`, `Shot`, `CaseSimBlock` | Video agents 2A, 1, 3, 4 | `storyboards/video_wNN_vX_storyboard_calibrated.json`, `case_sim/case_sim_storyboard.json` |
@@ -67,7 +77,7 @@ erDiagram
 | Final plan | `FinalAssessmentPlan`, `FinalAssessmentBranch`, `RubricCriterion` | Process 6, 6.1–6.4 | `weeks/week_08/items/*` |
 | Decision | `DecisionRecord` | Lecturer at a gate | `00_intake/lecturer_decisions.md`, `HANDOFF_RECORD.yaml` |
 | Job | `Job` | Every AI or compiler run | (new) |
-| Export | `ExportPackage` | Deliver | (new) four allowlisted packages |
+| Export | `ExportPackage` | Deliver | (new) three allowlisted packages (student, lecturer, production; `server/allowlist.ts`); the student package opens at `index.html` |
 | Copilot message | `CopilotMessage`, `CopilotSuggestion` | Copilot panel | (new) |
 
 ## 3. Scope paths
@@ -198,3 +208,16 @@ Provider keys (OpenRouter, fal.ai) live only on the server. The browser never se
 `src/mock/data/module10.json`, three `*_final.md` previews, 33 framework SVGs and eight
 slide thumbnails. Re-run with `npm run fixture`. It is a UI snapshot, not an admission
 snapshot, and must not be cited as evidence for a course run.
+
+## 9. Marking of written final parts (brief 05)
+
+`FinalBranch` (in `shared/course.ts`) gained, for a case study, a capstone project and an enrichment task that is written (not an auto-marked quiz, not an interview):
+
+| Field | Meaning |
+|---|---|
+| `grading: GradingPart[]` | one part per labelled answer field ("Jawaban 1a") of the student brief: `ref`, `points`, `minutes`, `concepts` (`id` K1…, `meaning`, `accepted[]`, `points`, `required`, `week?`), `numbers` (`label`, `value`, `tolerance`, `unit?`, `acceptedForms[]`), `partialCredit`, `notCredit[]`, `examples` (answer, score, why), `feedback` (`conceptId`, `ifMissing`) |
+| `markingTest: MarkingTest` | `at`, `hash` (`specHash` of the marking when it was tested), `rows` (`MarkingRow`: six test answers per field, each with `kind`, `answer`, `score`, `max`, `reason`, `ok`), `ok`, `error?` |
+| `guideNotes` | the lecturer's own notes; the lecturer guide `guide` is rendered from `grading` plus these notes |
+| `fileHandIn`, `timeAllowed` | the lecturer chose a file hand-in (one file per milestone); minutes the instructions allow |
+
+The student package never contains `grading`, `markingTest` or `guide`; the lecturer package adds `<part>-marking-guide.md`. A new course starts with no final part selected (`selected: false` for all four kinds). Quiz questions gained `QuizOption.feedback`, `Question.materialRef`/`materialWeek` and `review.guessable` (brief 04).

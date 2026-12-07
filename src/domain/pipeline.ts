@@ -1,6 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
 import {
-  Award, BookMarked, BookOpen, Briefcase, Clapperboard, ClipboardCheck, Database, FileQuestion, FileText, FolderOpen, Image, LayoutGrid,
+  Award, BookMarked, BookOpen, Briefcase, Compass, Clapperboard, ClipboardCheck, Database, FileQuestion, FileText, FolderOpen, Image, LayoutGrid,
   Lightbulb, Link2, MessagesSquare, Mic, MonitorPlay, Package, PenTool, Puzzle, Sparkles, Stamp, StickyNote, Target, Vote,
 } from 'lucide-react';
 import type { ItemType, SourceRole } from '../../shared/course.ts';
@@ -14,6 +14,7 @@ export const STEP_ICON: Record<StepId, LucideIcon> = {
 
 export interface ItemTypeDef { label: string; short: string; icon: LucideIcon; tone: string; builder: 'content' | 'videos' | 'assessment' }
 export const ITEM_TYPES: Record<ItemType, ItemTypeDef> = {
+  week_overview: { label: 'Week overview', short: 'Overview', icon: Compass, tone: 'glossary', builder: 'content' },
   reading_material: { label: 'Reading', short: 'Reading', icon: BookOpen, tone: 'reading', builder: 'content' },
   glossary: { label: 'Glossary', short: 'Glossary', icon: BookMarked, tone: 'glossary', builder: 'content' },
   video_lecture: { label: 'Video', short: 'Video', icon: MonitorPlay, tone: 'video', builder: 'videos' },

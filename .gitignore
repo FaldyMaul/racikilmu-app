@@ -9,3 +9,7 @@ server-data/
 .env
 .env.*
 !.env.example
+
+# personal Claude Code settings and hooks (not shared)
+.claude/settings.local.json
+.claude/hooks/

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { mdProps } from '../../../shared/mdrender.ts';
 import { Check, Loader2, X } from 'lucide-react';
 import type { Check as CheckT, CourseDoc } from '../../../shared/course.ts';
 import { useApp } from '../../store/app';
@@ -11,8 +11,9 @@ export function useScope(scope: string, label: string) {
   useEffect(() => { setScope(scope, label, true); }, [scope, label, setScope]);
 }
 
-export function Md({ text }: { text: string }) {
-  return <div className="doc"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: ({ children }) => <span className="doc-link">{children}</span> }}>{text}</ReactMarkdown></div>;
+/** `figBase` is where a reading's "figures/…" pictures are served from (brief 02). */
+export function Md({ text, figBase }: { text: string; figBase?: string }) {
+  return <div className="doc"><ReactMarkdown {...(mdProps(figBase) as object)}>{text}</ReactMarkdown></div>;
 }
 
 /** Inline progress for a running job of this kind; nothing when idle. */

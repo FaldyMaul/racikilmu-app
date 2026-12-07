@@ -4,6 +4,7 @@ import { Page } from '../../components/ui';
 import { LockedStep, StepFooter, StepHead, useCourse, useCourseBase } from '../../components/guide/StepGuide';
 import type { StepState, VideoDoc, VideoStep, VideoStyle } from '../../../shared/course.ts';
 import { journey } from '../../../shared/journey.ts';
+import { liveVideoKeys, videoHasWork } from '../../../shared/outline.ts';
 import { recommendedStyle } from '../../../shared/video.ts';
 import { useApp } from '../../store/app';
 import { fmtTime } from '../../domain/pipeline';
@@ -33,7 +34,10 @@ export function VideoList() {
   const doc = useCourse(); const base = useCourseBase();
   if (!doc) return null;
   if (journey(doc).video.state === 'locked') return <Page><StepHead stepId="video" /><LockedStep stepId="video" /></Page>;
-  const weeks = [...new Set(doc.videos.map((v) => v.week))];
+  // an empty record of a video the outline no longer plans is not shown (QA 2026-12-07); one with work stays visible
+  const live = doc.outline ? liveVideoKeys(doc.outline.weeks) : null;
+  const videos = doc.videos.filter((v) => !live || live.has(v.itemKey) || videoHasWork(v));
+  const weeks = [...new Set(videos.map((v) => v.week))];
   const vw = doc.profile.videoWeeks?.length ? doc.profile.videoWeeks : null;
   const act = useApp.getState().act;
   const course = doc.videoStyle ?? recommendedStyle();
@@ -57,7 +61,7 @@ export function VideoList() {
           <section key={w} className="video-week" data-later={(vw && !vw.includes(w)) || undefined}>
             <div className="video-week-head"><h2>Week {w}</h2>{w === weeks[0] && <span className="chip" data-tone="accent">Start here</span>}{vw && !vw.includes(w) && <span className="chip">Later</span>}</div>
             <div className="video-row">
-              {doc.videos.filter((v) => v.week === w).map((v) => <VideoCard key={v.id} v={v} base={base} st={v.style ?? course} />)}
+              {videos.filter((v) => v.week === w).map((v) => <VideoCard key={v.id} v={v} base={base} st={v.style ?? course} />)}
             </div>
           </section>
         ))}

@@ -1,4 +1,5 @@
 /** The eight guided steps and their status, computed from the course document only. */
+import { liveVideoKeys } from './outline.ts';
 import type { CourseDoc } from './course.ts';
 
 export type StepId = 'sources' | 'blueprint' | 'outline' | 'approve' | 'content' | 'video' | 'assess' | 'deliver';
@@ -58,7 +59,9 @@ export function journey(doc: CourseDoc): Record<StepId, StepInfo> {
   const finalSel = doc.final.branches.filter((b) => b.selected);
   const finalDone = finalSel.length > 0 && finalSel.every((b) => b.state === 'APPROVED');
   const vw = doc.profile.videoWeeks?.length ? doc.profile.videoWeeks : null;
-  const vids = doc.videos.filter((v) => !vw || vw.includes(v.week));
+  // only videos the outline plans count (a record kept for its work after a new outline does not block the step)
+  const live = doc.outline ? liveVideoKeys(doc.outline.weeks) : null;
+  const vids = doc.videos.filter((v) => (!vw || vw.includes(v.week)) && (!live || live.has(v.itemKey)));
   const videosDone = vids.filter((v) => v.steps.approve === 'DONE').length;
   const videosWaiting = vids.filter((v) => v.steps.check === 'WAITING' || v.steps.approve === 'WAITING').length;
   const vScope = vw ? ` (week${vw.length > 1 ? 's' : ''} ${vw.join(', ')})` : '';

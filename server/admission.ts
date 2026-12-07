@@ -2,6 +2,7 @@
  * Step 1: list every file under the course folders, read its text, and record
  * web links as "file needed". Links are never fetched.
  */
+import { sameFileWarnings } from '../shared/qc.ts';
 import { readdirSync, readFileSync, statSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { extname, join, relative, basename } from 'node:path';
 import mammoth from 'mammoth';
@@ -129,6 +130,8 @@ export async function scanSources(doc: CourseDoc, onFile?: (name: string) => voi
       }
     }
   }
+  // files with the same bytes, above all an answer key that equals its practice file (brief 08, Module 6 lesson)
+  for (const w of sameFileWarnings(sources.filter((x) => x.kind === 'file'))) gaps.push({ id: uid(4), severity: w.keyAndPractice ? 'important' : 'check', title: w.title, detail: w.detail, status: 'open' });
   doc.sources = sources;
   doc.gaps = gaps;
   roleGaps(doc);

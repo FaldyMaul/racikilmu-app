@@ -18,6 +18,11 @@ Review and QA of the student pilot (21–22 November 2026, Modules 7–11), mapp
 | `09_PLATFORM_AND_EIL_HANDOFF.md` | What the e-Journey platform owns (EIL apps are fixed inputs: no requests) | K07, K11, platform | — | hand-off note only, no code |
 | `10_QA_TEST_PLAN.md` | How to verify all of the above | all | — | test matrix for the QA agent |
 | `11_AGENT_SKILLS.md` | Claude Code skills for the agents (humanizer and others), what is ported into the app, what was rejected | — | Step 0 | install list, no app code |
+| `09_NOTE_FOR_PLATFORM_TEAM.md` | Forwardable note for the e-Journey platform team: faults, feature needs, what RacikIlmu delivers, item_ids only | 09 | — | note, no code |
+| `QA_REPORT_2026-12-07.md` | Brief 10 QA report: before/after numbers, the follow-up that closed briefs 01 and 06, 16 planted defects, packages, fixed constraints, costs, failures to fix | all | — | report; state TECHNICALLY_TESTED / HUMAN_REVIEW_PENDING |
+| `DIRECTOR_REPORT_2026-12-07.html` | 17-slide report for the director (16:9, opens offline in any browser; arrow keys to move): the pilot input, the map of improvements by flow, logic, structure and system, QA evidence, the follow-up on briefs 01 and 06, open items, decisions | all | — | report; rebuilt from verified QA numbers |
+| `QA_REPORT_INTERIM_2026-12-06.md` | Interim QA report: Step 0 and brief 01 against this plan, the guide rules, planted defects | 01 | — | report, no code |
+| `REPORT_07_WEEK_STRUCTURE_2026-12-06.md` | Brief 07 report: role map of the 7 weeks, words per week, acceptance criteria, shared test course `929d2553c4` | 07 | — | report, no code |
 | `tools/content_metrics.mjs` | Read-only metrics of a course (before/after numbers for every brief) | — | — | `node docs/pilot-feedback/tools/content_metrics.mjs server-data/courses/<id>/course.json` |
 
 ## Sources read (all local)
@@ -107,6 +112,7 @@ build those so the rules sit in one place that a later in-app setup can reuse.
 3. **The Prof. Arman presenter stays on** (D2), with better visual and sound quality.
 4. **No LMS import formats** (D4 skipped). Structured data stays in the course document; the lecturer package gets readable copies for whoever enters content into the LMS.
 5. **Students are addressed as "Anda"** everywhere (D7); no per-course setting.
+6. **Modules 6–11 are training material** (user decision of 6 December 2026). Never refine, fix, rewrite or re-approve an existing module or its course. What is refined is the design (prompts, planner, checks, screens, defaults) that builds the next module, Module 12. Test courses and scratch runs from Module 6 inputs are training runs: a flag they show is a design gap to close in the system, not a fix for the lecturer in a module.
 
 ## How to launch a brief
 

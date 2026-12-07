@@ -4,7 +4,8 @@ import { Check, ClipboardCheck, GraduationCap, RefreshCw, Settings2, TriangleAle
 import { Empty, Page, StateChip, Tabs } from '../../components/ui';
 import { LockedStep, StepFooter, StepHead, useCourse, useCourseBase } from '../../components/guide/StepGuide';
 import { QUIZ_DEFAULTS, type CourseDoc } from '../../../shared/course.ts';
-import { cleanSettings, planCounts, quizChecks } from '../../../shared/quiz.ts';
+import { cleanSettings, planCounts, quizChecksFor } from '../../../shared/quiz.ts';
+import { textStyle } from '../../../shared/style.ts';
 import { journey } from '../../../shared/journey.ts';
 import { isBusy, useApp } from '../../store/app';
 import { CheckList, ErrorNote, Working, useScope } from './common';
@@ -44,7 +45,7 @@ function Weekly({ doc, week, setWeek }: { doc: CourseDoc; week: number; setWeek:
   const write = (s: typeof settings, notes: string, allWeeks: boolean) => act(doc.id, 'POST', `/quizzes/${week}/generate`, { settings: s, notes, allWeeks });
   const locked = q?.state === 'APPROVED';
   // checked here with the current rules (quizzes approved before round 9 show the new flags too)
-  const checks = q?.questions.length ? quizChecks(q.questions, q.settings) : undefined;
+  const checks = q?.questions.length ? quizChecksFor(doc, q.questions, { week }, q.settings, textStyle(doc)) : undefined;
   return (
     <div className="stack" style={{ gap: 16 }}>
       <nav className="week-strip" aria-label="Quiz weeks">

@@ -1,3 +1,4 @@
+import { asLipSyncEngine } from '../shared/video.ts';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -27,6 +28,11 @@ export const SETTINGS = {
   imageModel: 'openai/gpt-image-2.5/flare/text-to-image',
   speechModel: 'fal-ai/minimax/speech-2.8-turbo',
   defaultVoiceId: 'Voiceb2cbdef81790612411',
+  /** Lip-sync for the presenter: LIPSYNC_ENGINE=latentsync switches it on (a paid fal call per presenter slide). */
+  lipSyncModel: 'fal-ai/latentsync',
+  lipSyncEngine: asLipSyncEngine(ENV.LIPSYNC_ENGINE),
+  /** RACIKILMU_LIPSYNC_TEST=1: make a stand-in clip on this computer instead of calling fal (free; the lips do not move). */
+  lipSyncTest: ENV.RACIKILMU_LIPSYNC_TEST === '1',
 };
 
 export const now = () => new Date().toISOString();

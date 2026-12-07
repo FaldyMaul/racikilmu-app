@@ -6,12 +6,17 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { checkAccess } from './access.ts';
 import { createReadStream, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join, normalize, resolve } from 'node:path';
+import type { MaterialRef } from '../shared/quiz.ts';
 import type { CourseDoc, CustomVoice, FinalKind, Item, ItemType, Week, PresenterId, Slide, VideoDoc, VideoStyle } from '../shared/course.ts';
 import { journey, nextStep, STEPS } from '../shared/journey.ts';
 import { createDoc, deleteDoc, estimateSec, filesDir, fileUrl, getDoc, isRunning, listDocs, loadDocs, runJob, save, courseDir } from './store.ts';
 import { bucketOn, durable, fetchIfMissing, flush, mediaReady, restore, status as storageStatus } from './storage.ts';
 import { scanSources, setCategory } from './admission.ts';
-import { applyItemSuggestion, suggestItem, assistantReply, designPart, findItem, isContentItem, fitBudget, generateDesign, finalChecks, generateFinalBranch, generateOutline, generateQuiz, generateWeekContent, contentChecks, outlineChecks, outlineHash, quizChecks, rewriteItem, syncFinalWeek, FINAL_DEFAULTS } from './pipeline.ts';
+import { cleanGradingEdit, renderGuide } from '../shared/marking.ts';
+import { testMarking } from './marking.ts';
+import { applyItemSuggestion, suggestItem, assistantReply, designPart, findItem, isContentItem, fitBudget, generateDesign, finalChecks, generateFinalBranch, generateOutline, generateQuiz, generateWeekContent, contentChecks, outlineChecks, outlineHash, rewriteItem, syncFinalWeek, FINAL_DEFAULTS, addGlossaryTerms, fixWeekDashes, simplifyItem, removeFigure, redrawFigures, generateCourseOverview, courseOverviewChecks } from './pipeline.ts';
+import { cleanTerms, textStyle } from '../shared/style.ts';
+import { JOBS, insertIndex } from '../shared/outline.ts';
 import { FILE_CATEGORIES, citeable, type FileCategory } from '../shared/course.ts';
 import { DEFAULT_THEME } from '../shared/themes.ts';
 import { planFromSetup, planVideo } from './video.ts';
@@ -23,10 +28,12 @@ import { extractFrameworks, importPacks } from './frameworks.ts';
 import { makeCaseSim } from './video.ts';
 import { findRealCases } from './cases.ts';
 import { QUIZ_DEFAULTS, type Question } from '../shared/course.ts';
-import { cleanSettings, flagsOf } from '../shared/quiz.ts';
-import { courseMaterial, refineQuestions, reviewQuestions, rewriteQuestion, weekMaterial, writeQuestions } from './quiz.ts';
+import { balanceKeys, bestLetter, cleanSettings, flagsOf, matchRef, placeKey, quizChecksFor, quizContext } from '../shared/quiz.ts';
+import { courseMaterial, refineQuestions, reviewQuestions, rewriteQuestion, weekMaterial, weekRefs, writeQuestions } from './quiz.ts';
 import { DESIGN_SYSTEMS_IDS, PALETTE_IDS } from './theme_ids.ts';
 import { buildExports } from './export.ts';
+import { ackKey, runQc, stampExamples } from './qc.ts';
+import { currentReplyPrompt, pollDocFromMarkdown } from '../shared/activities.ts';
 import { addCompetency, addPart, normaliseWeights, removeCompetency, removePart, setCompetencies, suggestParts, useParts } from './blueprint.ts';
 import { APP_DIR, ENV, SETTINGS, now, uid } from './util.ts';
 import { LOCAL_FOLDERS, MAX_FILE_MB, MAX_UPLOAD_MB, UploadError, adoptUpload, newUpload, receiveFile, referencesDir, removeReference, safeRel } from './uploads.ts';
@@ -218,12 +225,12 @@ on('POST', '/api/courses', async (_, req) => {
   const doc: CourseDoc = {
     id, uploadRoot: upload ? roots[0] : undefined, roleHints: upload ? takeRoles(b.roles) : undefined, title: String(b.title).trim(), code: String(b.code ?? '').trim(), sks: Number(b.sks) || 3, weeksCount: Math.max(4, Math.min(16, Number(b.weeks) || 8)),
     language: b.language === 'en-US' ? 'en-US' : 'id-ID', audience: String(b.audience ?? ''), createdAt: now(), updatedAt: now(),
-    profile: { videosPerWeek: Math.max(1, Math.min(3, Number(b.videosPerWeek) || 2)), minMinutes: Number(b.minMinutes) || 3, maxMinutes: Number(b.maxMinutes) || 7, voiceLanguage: 'en-US', subtitleLanguage: b.subtitleLanguage === 'en-US' ? 'en-US' : 'id-ID', presenter: false, weeklyQuizPct: Number(b.weeklyQuizPct) || 70, finalPct: 100 - (Number(b.weeklyQuizPct) || 70), voiceId: SETTINGS.defaultVoiceId },
+    profile: { videosPerWeek: Math.max(1, Math.min(3, Number(b.videosPerWeek) || 2)), minMinutes: Number(b.minMinutes) || 3, maxMinutes: Number(b.maxMinutes) || 7, voiceLanguage: 'en-US', subtitleLanguage: b.subtitleLanguage === 'en-US' ? 'en-US' : 'id-ID', presenter: true, weeklyQuizPct: Number(b.weeklyQuizPct) || 70, finalPct: 100 - (Number(b.weeklyQuizPct) || 70), voiceId: SETTINGS.defaultVoiceId, maxWeekWords: b.maxWeekWords ? clampInt(b.maxWeekWords, 1000, 6000) : undefined },
     roots, sources: [], gaps: [], content: {}, videos: [], quizzes: {}, final: { branches: [] }, decisions: [], jobs: [], assistant: [],
     usage: { llmCalls: 0, llmCostUsd: 0, images: 0, speechClips: 0 },
   };
-  const scale = doc.profile.finalPct / 30;
-  doc.final.branches = FINAL_DEFAULTS.map((f) => ({ ...f, points: Math.round(f.points * scale * 10) / 10, selected: true, state: 'NOT_STARTED' as const }));
+  // brief 05 (D5): no final part is chosen for a new course; the lecturer picks one main part, which carries the whole final weight
+  doc.final.branches = FINAL_DEFAULTS.map((f) => ({ ...f, selected: false, state: 'NOT_STARTED' as const }));
   createDoc(doc);
   runJob(doc, { kind: 'scan', label: 'Reading your files', steps: ['List the files', 'Read each file', 'Look for missing items'] }, async (ctl) => {
     ctl.step(1); await scanSources(doc, (name) => ctl.note(`Reading “${name}”`)); importPacks(doc); ctl.step(2);
@@ -259,7 +266,7 @@ on('POST', '/api/courses/:id/design/generate', async (p, req) => {
   runJob(doc, { kind: 'design', label: 'Drafting the course blueprint', steps: ['Read your curriculum document', 'Check the competency weights'] }, (ctl) => generateDesign(doc, ctl, opts));
   return doc;
 });
-const ITEM_TYPE_IDS: ItemType[] = ['reading_material', 'glossary', 'video_lecture', 'interactive_quiz', 'guided_activity', 'interactive_poll', 'discussion_forum', 'embedded_interactive_app'];
+const ITEM_TYPE_IDS: ItemType[] = ['week_overview', 'reading_material', 'glossary', 'video_lecture', 'interactive_quiz', 'guided_activity', 'interactive_poll', 'discussion_forum', 'embedded_interactive_app'];
 /** A video item's key gives its video id ("3.2B" is video V3B): the next letter that no video of the week uses yet. */
 function videoKey(doc: CourseDoc, w: Week) {
   for (let i = 0; i < 26; i++) {
@@ -282,7 +289,8 @@ function applyWeekPlan(doc: CourseDoc, w: Week, pl: { title?: string; question?:
     if (a.type === 'video_lecture' && videos >= doc.profile.videosPerWeek) continue;
     if (a.type !== 'video_lecture' && w.items.some((i) => i.type === a.type)) continue;
     const key = a.type === 'video_lecture' ? videoKey(doc, w) : `${w.week}.${w.items.length + 1}x${uid(2)}`;
-    w.items.push({ key, type: a.type as ItemType, title: String(a.title ?? 'New item'), minutes: 30, points: 0, bloom: 'Understand', cpmk: doc.design?.cpmk[0]?.id ?? '', mainCompetency: w.competencies[0] ?? '', alsoCompetencies: [], outcomes: [], description: String(a.description ?? ''), why: a.why ? String(a.why) : undefined, sources: [] });
+    const it: Item = { key, type: a.type as ItemType, title: String(a.title ?? 'New item'), minutes: 30, points: 0, bloom: 'Understand', cpmk: doc.design?.cpmk[0]?.id ?? '', mainCompetency: w.competencies[0] ?? '', alsoCompetencies: [], outcomes: [], description: String(a.description ?? ''), why: a.why ? String(a.why) : undefined, sources: [] };
+    w.items.splice(insertIndex(w.items, it), 0, it); // brief 07: a new item takes its place in the fixed order
   }
   fitBudget(w.items, w.budget);
 }
@@ -313,7 +321,7 @@ function writePlan(doc: CourseDoc, weeks: number[] | null, includeWritten: boole
       : cw?.state === 'APPROVED' && !includeWritten ? 'already approved'
       : cw && Object.keys(cw.items).length && !includeWritten ? 'already written'
       : w.week !== first && !sampleOk ? `week ${first} must be approved first (it is the example the other weeks follow)` : '';
-    return { week: w.week, title: w.title, items: w.items.filter((i) => isContentItem(i.type)).length, written: !!(cw && Object.keys(cw.items).length), skip };
+    return { week: w.week, title: w.title, items: w.items.filter((i) => isContentItem(i.type) && i.type !== 'week_overview').length, written: !!(cw && Object.keys(cw.items).length), skip };
   });
   return { first, sampleOk, weeks: out };
 }
@@ -346,7 +354,7 @@ on('GET', '/api/courses/:id/content/write-all', async (p, req) => {
   const doc = course(p.id); const q = new URL(req.url ?? '/', 'http://x').searchParams;
   const plan = writePlan(doc, null, q.get('rewrite') === '1');
   const n = plan.weeks.filter((w) => !w.skip);
-  const calls = n.reduce((s, w) => s + w.items + 1, 0);
+  const calls = n.reduce((s, w) => s + 2 * w.items + 1, 0); // write + polish each item, then one review (brief 01)
   const avg = doc.usage.llmCalls ? doc.usage.llmCostUsd / doc.usage.llmCalls : 0.002;
   return { ...plan, perWeekSec: estimateSec('content-1', 'Writing week # materials'), textCalls: calls, costUsd: Math.round(calls * avg * 1000) / 1000 };
 });
@@ -425,6 +433,7 @@ on('POST', '/api/courses/:id/outline/generate', async (p, req) => {
   const notes = notesOf(doc, 'outline', b.notes);
   if (!doc.design) throw bad('Draft the blueprint first (step 2).');
   if (doc.design.choices.some((c) => !c.decided)) throw bad('Answer the open choices in step 2 first.');
+  if (!doc.final.branches.some((x) => x.selected)) throw bad(`Pick the final assessment part first. Modules 7 to 11 each used one main part worth all ${doc.profile.finalPct} points.`);
   runJob(doc, { kind: 'outline', label: 'Planning the weeks', steps: ['Plan the topic of each week', 'Plan the items of each week', 'Add the final assessment week'] }, async (ctl) => { await generateOutline(doc, ctl, notes); ensureVideos(doc); });
   return doc;
 });
@@ -434,17 +443,50 @@ on('POST', '/api/courses/:id/outline/move', async (p, req) => {
   const to = week(doc, String(b.week));
   editOutline(doc, f.week.week === to.week ? `Changed the order in week ${to.week}: “${f.item.title}”` : `Moved “${f.item.title}” from week ${f.week.week} to week ${to.week}`, f.item.key, () => {
     f.week.items = f.week.items.filter((i) => i.key !== f.item.key);
-    to.items.splice(Math.max(0, Math.min(Number(b.index) || 0, to.items.length)), 0, f.item);
+    // dropped at a place on the board: that place; sent to another week without a place (the week list): its place in the fixed order
+    const at = Number(b.index);
+    to.items.splice(Number.isFinite(at) && at < to.items.length ? Math.max(0, at) : insertIndex(to.items, f.item), 0, f.item);
   });
   return doc;
 });
 on('PATCH', '/api/courses/:id/outline/item/:key', async (p, req) => {
   const doc = course(p.id); const b = await body(req);
   const f = findItem(doc, decodeURIComponent(p.key)); if (!f) throw bad('Unknown item.');
-  const allowed: (keyof Item)[] = ['title', 'description', 'minutes', 'points', 'bloom', 'outcomes', 'mainCompetency', 'alsoCompetencies', 'cpmk', 'sources'];
-  const patch = Object.fromEntries(Object.entries(b).filter(([k]) => allowed.includes(k as keyof Item)));
+  const allowed: (keyof Item)[] = ['title', 'description', 'minutes', 'points', 'bloom', 'outcomes', 'mainCompetency', 'alsoCompetencies', 'cpmk', 'sources', 'job', 'concepts', 'position', 'followsPoll'];
+  const patch: Partial<Item> = Object.fromEntries(Object.entries(b).filter(([k]) => allowed.includes(k as keyof Item)));
+  // brief 07: a job from the item's own list, concepts of its week, a position only for a poll, "follows the poll" only for a forum
+  if (patch.job !== undefined && !(JOBS[f.item.type] ?? []).includes(patch.job)) throw bad('This kind of item cannot do that job.');
+  if (patch.concepts !== undefined) { const ids = (f.week.coreConcepts ?? []).map((c) => c.id); patch.concepts = (Array.isArray(patch.concepts) ? patch.concepts : []).map(String).filter((c) => ids.includes(c)); }
+  if (patch.position !== undefined) { if (f.item.type !== 'interactive_poll') throw bad('Only a poll comes before or after.'); patch.position = patch.position === 'before' ? 'before' : 'after'; }
+  if (patch.followsPoll !== undefined) { if (f.item.type !== 'discussion_forum') throw bad('Only a forum can build on the poll.'); patch.followsPoll = patch.followsPoll === true; }
   if (!Object.keys(patch).length) throw bad('Nothing to change.');
   editOutline(doc, `Edited “${f.item.title}” (${Object.keys(patch).join(', ')})`, f.item.key, () => { Object.assign(f.item, patch); });
+  return doc;
+});
+/** A week's core concepts and what to know first (brief 07); the lecturer may also change the title and the question. */
+on('PATCH', '/api/courses/:id/outline/week/:week', async (p, req) => {
+  const doc = course(p.id); const w = week(doc, p.week); const b = await body(req);
+  if (w.finalWeek) throw bad('The final week has no core concepts.');
+  const changed: string[] = [];
+  const next: Partial<Week> = {};
+  if (typeof b.title === 'string' && b.title.trim()) { next.title = b.title.trim().slice(0, 140); changed.push('title'); }
+  if (typeof b.question === 'string' && b.question.trim()) { next.question = b.question.trim().slice(0, 300); changed.push('question'); }
+  if (Array.isArray(b.coreConcepts)) {
+    const cs = b.coreConcepts.map((c: any) => ({ id: String(c?.id ?? ''), name: String(c?.name ?? '').trim().slice(0, 80), en: String(c?.en ?? '').trim().slice(0, 80), oneLine: String(c?.oneLine ?? '').trim().slice(0, 240) })).filter((c: { name: string }) => c.name).slice(0, 3);
+    if (cs.length < 2) throw bad('A week has 2 or 3 core concepts.');
+    // keep the ids items already point to; new rows get the next free id
+    const used = new Set(cs.map((c: { id: string }) => c.id).filter((id: string) => /^K\d+$/.test(id)));
+    let n = 1; for (const c of cs) if (!/^K\d+$/.test(c.id)) { while (used.has(`K${n}`)) n++; c.id = `K${n}`; used.add(c.id); }
+    next.coreConcepts = cs.map((c: { id: string; name: string; en: string; oneLine: string }) => ({ id: c.id, name: c.name, ...(c.en ? { en: c.en } : {}), oneLine: c.oneLine }));
+    changed.push('core concepts');
+  }
+  if (Array.isArray(b.prerequisites)) { next.prerequisites = b.prerequisites.map((x: unknown) => String(x ?? '').trim().slice(0, 200)).filter(Boolean).slice(0, 3); changed.push('what to know first'); }
+  if (!changed.length) throw bad('Nothing to change.');
+  editOutline(doc, `Week ${w.week}: changed the ${changed.join(', ')}`, undefined, () => {
+    Object.assign(w, next);
+    // items keep only concepts that still exist
+    if (next.coreConcepts) { const ids = next.coreConcepts.map((c) => c.id); for (const it of w.items) if (it.concepts) it.concepts = it.concepts.filter((c) => ids.includes(c)); }
+  });
   return doc;
 });
 on('POST', '/api/courses/:id/outline/item', async (p, req) => {
@@ -453,10 +495,13 @@ on('POST', '/api/courses/:id/outline/item', async (p, req) => {
   if (w.finalWeek) throw bad('The last week holds only the final assessment. Choose its parts with “Final assessment parts” in that week.');
   const type = b.type as ItemType;
   if (!ITEM_TYPE_IDS.includes(type)) throw bad('Unknown kind of item.');
-  const key = type === 'video_lecture' ? videoKey(doc, w) : `${w.week}.${w.items.length + 1}x${uid(2)}`;
-  const label = type === 'video_lecture' ? 'New video' : 'New item';
+  if (type === 'week_overview' && w.items.some((i) => i.type === 'week_overview')) throw bad('This week already has an overview.');
+  const key = type === 'video_lecture' ? videoKey(doc, w) : type === 'week_overview' ? `${w.week}.0` : `${w.week}.${w.items.length + 1}x${uid(2)}`;
+  const label = type === 'video_lecture' ? 'New video' : type === 'week_overview' ? (doc.language === 'id-ID' ? `Pengantar minggu ${w.week}` : `Week ${w.week} overview`) : 'New item';
   editOutline(doc, `Added a new item to week ${w.week}`, key, () => {
-    w.items.push({ key, type, title: String(b.title ?? '').trim().slice(0, 140) || label, minutes: 30, points: 0, bloom: 'Understand', cpmk: doc.design?.cpmk[0]?.id ?? '', mainCompetency: w.competencies[0] ?? '', alsoCompetencies: [], outcomes: [], description: '', sources: [] });
+    const it: Item = { key, type, title: String(b.title ?? '').trim().slice(0, 140) || label, minutes: type === 'week_overview' ? 5 : 30, points: 0, bloom: type === 'week_overview' ? 'Remember' : 'Understand', cpmk: doc.design?.cpmk[0]?.id ?? '', mainCompetency: w.competencies[0] ?? '', alsoCompetencies: [],
+      outcomes: type === 'week_overview' ? [doc.language === 'id-ID' ? 'Menyebutkan pertanyaan, konsep inti dan kegiatan minggu ini' : 'Name the question, core concepts and activities of this week'] : [], description: '', sources: [], ...(type === 'week_overview' ? { job: 'overview' as const } : {}) };
+    w.items.splice(insertIndex(w.items, it), 0, it); // brief 07: in its place in the fixed order
     fitBudget(w.items, w.budget);
   });
   ensureVideos(doc);
@@ -529,6 +574,8 @@ on('POST', '/api/courses/:id/content/:week/approve', async (p) => {
   const blocking = cw.checks.filter((c) => c.level === 'fix');
   if (blocking.length) { save(doc); throw bad(`Fix these first: ${blocking.map((c) => c.name).join('; ')}. Edit or rewrite the items named in the quality check.`); }
   cw.state = 'APPROVED'; cw.approvedAt = now();
+  // the week's glossary terms join the course term list, so later weeks, quizzes and subtitles use the same words
+  addGlossaryTerms(doc, Number(p.week));
   const first = Math.min(...(doc.outline!.weeks.filter((x) => !x.finalWeek).map((x) => x.week)));
   if (Number(p.week) === first && !doc.decisions.some((d) => d.gate === 'sample_week')) doc.decisions.push({ id: uid(4), gate: 'sample_week', at: now(), note: `Week ${first} approved as the example week` });
   save(doc); return doc;
@@ -550,10 +597,86 @@ on('POST', '/api/courses/:id/content/:week/item/:key/rewrite', async (p) => {
     (ctl) => rewriteItem(doc, w.week, key, ctl));
   return doc;
 });
+/** "Make the language simpler": polish the wording again with the sentences the second review found hard (brief 01). */
+on('POST', '/api/courses/:id/content/:week/item/:key/simplify', async (p) => {
+  const doc = course(p.id); requireApprovedOutline(doc); const w = week(doc, p.week); const key = decodeURIComponent(p.key);
+  busy(doc, `content-${w.week}`);
+  if (!doc.content[w.week]?.items[key]) throw bad('Write the week first.');
+  const title = w.items.find((i) => i.key === key)?.title ?? key;
+  runJob(doc, { kind: `content-${w.week}`, label: `Making “${title}” simpler to read`, steps: ['Edit the wording', 'Check that every fact is unchanged'] },
+    async (ctl) => { await simplifyItem(doc, w.week, key, ctl); });
+  return doc;
+});
+/** Remove one picture of a reading (brief 02 §3.6). */
+on('DELETE', '/api/courses/:id/content/:week/item/:key/figure/:n', async (p) => {
+  const doc = course(p.id); const w = week(doc, p.week); busy(doc, `content-${w.week}`);
+  try { removeFigure(doc, w.week, decodeURIComponent(p.key), Number(p.n)); } catch (e) { throw bad((e as Error).message); }
+  save(doc); return doc;
+});
+/** Draw the pictures of a reading again: one text call, no image AI (brief 02 §3.6). */
+on('POST', '/api/courses/:id/content/:week/item/:key/figures', async (p) => {
+  const doc = course(p.id); requireApprovedOutline(doc); const w = week(doc, p.week); const key = decodeURIComponent(p.key);
+  busy(doc, `content-${w.week}`);
+  if (!doc.content[w.week]?.items[key]) throw bad('Write the week first.');
+  runJob(doc, { kind: `content-${w.week}`, label: 'Drawing the pictures of the reading again', steps: ['Choose and draw the pictures', 'Run the checks'] },
+    (ctl) => redrawFigures(doc, w.week, key, ctl));
+  return doc;
+});
+/** Replace long dashes with commas in one item (body.key) or in the whole week. No AI. */
+on('POST', '/api/courses/:id/content/:week/fix-dashes', async (p, req) => {
+  const doc = course(p.id); const w = week(doc, p.week); const b = await body(req);
+  if (!doc.content[w.week]) throw bad('Nothing written yet.');
+  busy(doc, `content-${w.week}`);
+  fixWeekDashes(doc, w.week, b.key ? String(b.key) : undefined);
+  save(doc); return doc;
+});
+/** The course term list (brief 01): one term per concept, used by every writer, the quizzes and the subtitles. */
+on('PUT', '/api/courses/:id/terms', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  doc.terms = cleanTerms(b.terms, doc.weeksCount);
+  for (const [wk, cw] of Object.entries(doc.content)) if (cw && Object.keys(cw.items).length) cw.checks = contentChecks(doc, Number(wk));
+  save(doc); return doc;
+});
+/** The most student words in one week (brief 07): the "week_words" check uses it. */
+on('PUT', '/api/courses/:id/max-week-words', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  doc.profile.maxWeekWords = clampInt(b.words, 1000, 6000);
+  for (const [wk, cw] of Object.entries(doc.content)) if (cw && Object.keys(cw.items).length) cw.checks = contentChecks(doc, Number(wk));
+  save(doc); return doc;
+});
+/** The course start page "Mulai di sini" (brief 07): written after the outline is approved, read and approved by the lecturer. */
+on('POST', '/api/courses/:id/course-overview/generate', async (p) => {
+  const doc = course(p.id); requireApprovedOutline(doc); busy(doc, 'course-overview');
+  doc.courseOverview = { ...(doc.courseOverview ?? { markdown: '', words: 0, generatedAt: now() }), state: 'GENERATING', error: undefined, approvedAt: undefined };
+  runJob(doc, { kind: 'course-overview', label: 'Writing the course start page', steps: ['Write what the module is for', 'Add the week map, how each part works, the final and the time'] },
+    (ctl) => generateCourseOverview(doc, ctl),
+    (msg) => { doc.courseOverview = { ...(doc.courseOverview ?? { markdown: '', words: 0, generatedAt: now() }), state: 'FAILED', error: msg }; });
+  return doc;
+});
+on('PATCH', '/api/courses/:id/course-overview', async (p, req) => {
+  const doc = course(p.id); const b = await body(req); const co = doc.courseOverview;
+  if (!co?.markdown) throw bad('The start page has not been written yet.');
+  co.markdown = String(b.markdown ?? co.markdown); co.words = co.markdown.split(/\s+/).filter(Boolean).length; co.generatedAt = now();
+  co.checks = courseOverviewChecks(doc, co.markdown); co.state = 'IN_REVIEW'; co.approvedAt = undefined;
+  save(doc); return doc;
+});
+on('POST', '/api/courses/:id/course-overview/approve', async (p) => {
+  const doc = course(p.id); const co = doc.courseOverview;
+  if (!co?.markdown) throw bad('The start page has not been written yet.');
+  co.checks = courseOverviewChecks(doc, co.markdown);
+  const fix = co.checks.filter((c) => c.level === 'fix');
+  if (fix.length) { save(doc); throw bad(`Fix these first: ${fix.map((c) => `${c.name} (${c.detail})`).join('; ')}`); }
+  co.state = 'APPROVED'; co.approvedAt = now();
+  save(doc); return doc;
+});
 on('PATCH', '/api/courses/:id/content/:week/item/:key', async (p, req) => {
   const doc = course(p.id); const cw = doc.content[p.week]; const b = await body(req);
   const it = cw?.items[decodeURIComponent(p.key)]; if (!it) throw bad('This item has not been written yet.');
   it.markdown = String(b.markdown ?? it.markdown); it.words = it.markdown.split(/\s+/).length; it.generatedAt = now();
+  it.polish = undefined; // the lecturer's own text now (the last polish no longer applies)
+  const type = findItem(doc, decodeURIComponent(p.key))?.item.type;
+  if (type === 'interactive_poll') it.poll = pollDocFromMarkdown(it.markdown, it.poll); // the poll data follows the lecturer's edit (brief 06)
+  if (type === 'discussion_forum') it.replyPrompt = currentReplyPrompt(it.markdown);
   cw.checks = contentChecks(doc, Number(p.week));
   if (cw.state === 'APPROVED') cw.state = 'IN_REVIEW';
   save(doc); return doc;
@@ -604,7 +727,7 @@ on('PATCH', '/api/courses/:id/videos/:vid/slide/:n', async (p, req) => {
   }
   // Pictures only need remaking in the illustrated look, and only when their words changed.
   if (textChanged && style.mode === 'image') { s.imageUrl = undefined; if (v.steps.slides === 'DONE') v.steps.slides = 'NOT_STARTED'; }
-  if (spoken) { s.audioUrl = undefined; s.audioSec = undefined; s.subtitle = undefined; s.voiceId = undefined; if (v.steps.voice === 'DONE') v.steps.voice = 'NOT_STARTED'; }
+  if (spoken) { s.audioUrl = undefined; s.audioSec = undefined; s.subtitle = undefined; s.voiceId = undefined; s.times = undefined; s.sound = undefined; s.spoken = undefined; if (v.steps.voice === 'DONE') v.steps.voice = 'NOT_STARTED'; }
   if (v.videoUrl) invalidateRender(v);
   v.checks = storyboardChecks(doc, v);
   refreshHtml(doc, v);
@@ -616,7 +739,7 @@ on('POST', '/api/courses/:id/videos/:vid/slides', async (p, req) => {
   const doc = course(p.id); const v = video(doc, p.vid); const b = await body(req);
   const after = Number(b.after ?? v.slides.length);
   const src = b.duplicate ? slideOf(v, after) : null;
-  const fresh: Slide = src ? { ...structuredClone(src), imageUrl: undefined, audioUrl: undefined, audioSec: undefined, subtitle: undefined, voiceId: undefined, htmlUrl: undefined }
+  const fresh: Slide = src ? { ...structuredClone(src), imageUrl: undefined, audioUrl: undefined, audioSec: undefined, subtitle: undefined, voiceId: undefined, times: undefined, sound: undefined, spoken: undefined, htmlUrl: undefined }
     : { n: 0, kind: 'concept', title: 'New slide', bullets: ['First point'], narration: 'Write what the lecturer says on this slide.', teachingJob: 'Added by the lecturer.', layout: 'bullets', avatar: { side: 'right', frame: 'waist', pose: 'explain_one', recommended: false } };
   const order = [...v.slides]; order.splice(after, 0, fresh);
   renumber(doc, v, order);
@@ -675,7 +798,7 @@ on('PATCH', '/api/courses/:id/videos/:vid/setup', async (p, req) => {
 });
 /**
  * Prices for the cost estimate. Text calls use what this course actually paid per call so far.
- * Voice and pictures are priced only when the lecturer has put the fal.ai rates in .env (no guessed prices).
+ * Voice, pictures and lip-sync are priced only when the lecturer has put the fal.ai rates in .env (no guessed prices).
  */
 on('GET', '/api/courses/:id/video-prices', async (p) => {
   const doc = course(p.id);
@@ -684,6 +807,7 @@ on('GET', '/api/courses/:id/video-prices', async (p) => {
     textPerCall: doc.usage.llmCalls ? doc.usage.llmCostUsd / doc.usage.llmCalls : null,
     voicePer1kChars: rate('RACIKILMU_PRICE_VOICE_PER_1K_CHARS'),
     imageEach: rate('RACIKILMU_PRICE_IMAGE'),
+    lipSyncPerMin: rate('RACIKILMU_PRICE_LIPSYNC_PER_MIN'),
     spent: doc.usage,
   };
 });
@@ -832,6 +956,14 @@ on('POST', '/api/courses/:id/videos/:vid/redo/:step', async (p) => {
   resetFrom(v, p.step as 'slides'); refreshHtml(doc, v); save(doc); return doc;
 });
 
+/* how the voice says a name (brief 03 §3.1): used in the spoken text only; slides and subtitles keep the true spelling */
+on('PUT', '/api/courses/:id/pronunciation', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  const next: Record<string, string> = {};
+  for (const [k, v] of Object.entries((b.pronunciation ?? {}) as Record<string, unknown>)) { const a = k.trim().slice(0, 60); const t = String(v ?? '').trim().slice(0, 80); if (a && t) next[a] = t; }
+  doc.pronunciation = next; save(doc); return doc;
+});
+
 /* video look: course-wide or for one video */
 on('PATCH', '/api/courses/:id/video-style', async (p, req) => {
   const doc = course(p.id); const b = await body(req);
@@ -857,6 +989,7 @@ function pickStyle(s: any): Partial<VideoStyle> {
   if (s.presenter === 'none' || PRESENTERS[s.presenter as PresenterId]) o.presenter = s.presenter;
   if (s.voice?.id && ['preset', 'generic', 'custom'].includes(s.voice.kind)) o.voice = { kind: s.voice.kind, id: String(s.voice.id), label: String(s.voice.label ?? s.voice.id) };
   if (typeof s.outro === 'boolean') o.outro = s.outro;
+  if (typeof s.lipSync === 'boolean') o.lipSync = s.lipSync;
   if (s.theme && DESIGN_SYSTEMS_IDS.includes(s.theme.system) && PALETTE_IDS.includes(s.theme.palette) && ['calm', 'lively', 'still'].includes(s.theme.motion)) o.theme = { system: s.theme.system, palette: s.theme.palette, motion: s.theme.motion };
   return o;
 }
@@ -923,7 +1056,7 @@ on('POST', '/api/courses/:id/quizzes/:week/generate', async (p, req) => {
 });
 on('POST', '/api/courses/:id/quizzes/:week/approve', async (p) => {
   const doc = course(p.id); const q = doc.quizzes[p.week]; if (!q?.questions.length) throw bad('This quiz is not written yet.');
-  q.checks = quizChecks(q.questions, q.settings);
+  q.checks = quizChecksFor(doc, q.questions, { week: Number(p.week) }, q.settings, textStyle(doc));
   if (q.checks.some((c) => c.level === 'fix')) throw bad('Fix the questions marked "Fix this" first.');
   q.state = 'APPROVED'; q.approvedAt = now(); save(doc); return doc;
 });
@@ -935,8 +1068,10 @@ function bankOf(doc: CourseDoc, ref: string) {
     const w = week(doc, m[1]); const q = doc.quizzes[w.week]; if (!q?.questions) throw bad('This quiz is not written yet.');
     const settings = cleanSettings(q.settings ?? doc.quizDefaults);
     return { qs: q.questions, set: (x: Question[]) => { q.questions = x; }, job: `quiz-${w.week}`,
-      bank: { title: `the week ${w.week} quiz ("${w.title}")`, material: weekMaterial(doc, w.week), competencies: w.competencies, idPrefix: `Q${w.week}.`, settings },
-      changed: () => { if (q.state === 'APPROVED') { q.state = 'IN_REVIEW'; q.approvedAt = undefined; } q.checks = quizChecks(q.questions, q.settings); } };
+      bank: { title: `the week ${w.week} quiz ("${w.title}")`, material: weekMaterial(doc, w.week), competencies: w.competencies, idPrefix: `Q${w.week}.`, settings, week: w.week, refs: weekRefs(doc, w.week) },
+      seed: () => { q.keyVersion = (q.keyVersion ?? 0) + 1; return `${doc.id}|w${w.week}|v${q.keyVersion}`; }, others: () => (quizContext(doc, { week: w.week }).others ?? []).map((o) => o.seq),
+      check: () => quizChecksFor(doc, q.questions, { week: w.week }, q.settings, textStyle(doc)),
+      changed: () => { if (q.state === 'APPROVED') { q.state = 'IN_REVIEW'; q.approvedAt = undefined; } q.checks = quizChecksFor(doc, q.questions, { week: w.week }, q.settings, textStyle(doc)); } };
   }
   const fm = ref.match(/^final-(\w+)$/);
   const br = fm ? doc.final.branches.find((x) => x.kind === fm[1]) : undefined;
@@ -944,18 +1079,22 @@ function bankOf(doc: CourseDoc, ref: string) {
     const comps = doc.design?.competencies ?? []; const parts = comps.flatMap((c) => c.subs.map((s) => s.id));
     const settings = cleanSettings(br.quizSettings ?? { ...QUIZ_DEFAULTS, count: 20 });
     return { qs: br.questions, set: (x: Question[]) => { br.questions = x; }, job: 'final',
-      bank: { title: `the final online quiz of the course "${doc.title}"`, material: courseMaterial(doc), competencies: parts.length ? parts : comps.map((c) => c.id), idPrefix: 'F.', settings },
-      changed: () => { if (br.state === 'APPROVED') br.state = 'IN_REVIEW'; br.edited = true; br.checks = finalChecks(br); } };
+      bank: { title: `the final online quiz of the course "${doc.title}"`, material: courseMaterial(doc), competencies: parts.length ? parts : comps.map((c) => c.id), idPrefix: 'F.', settings, refs: weekRefs(doc) },
+      seed: () => { br.keyVersion = (br.keyVersion ?? 0) + 1; return `${doc.id}|final-${br.kind}|v${br.keyVersion}`; }, others: () => (quizContext(doc, { finalKind: br.kind }).others ?? []).map((o) => o.seq),
+      check: () => quizChecksFor(doc, br.questions ?? [], { finalKind: br.kind }, br.quizSettings, textStyle(doc)),
+      changed: () => { if (br.state === 'APPROVED') br.state = 'IN_REVIEW'; br.edited = true; br.checks = finalChecks(br, textStyle(doc), doc); } };
   }
   throw bad('Unknown quiz.');
 }
 const nextQid = (qs: Question[], prefix: string) => `${prefix}${Math.max(0, ...qs.map((q) => Number(q.id.slice(prefix.length)) || 0)) + 1}`;
 /** A question as the lecturer edited it, checked for shape (the content checks then flag what to look at). */
-function editedQuestion(old: Question, b: any, competencies: string[]): Question {
+function editedQuestion(old: Question, b: any, competencies: string[], refs: MaterialRef[] = []): Question {
   const type: Question['type'] = ['mc', 'tf', 'multi'].includes(b.type) ? b.type : old.type;
   const opts = Array.isArray(b.options) ? b.options : old.options;
-  const options = opts.slice(0, type === 'tf' ? 2 : 6).map((o: any, k: number) => ({ id: String.fromCharCode(65 + k), text: String(o?.text ?? '').slice(0, 400), correct: Boolean(o?.correct), ...(o?.why ? { why: String(o.why).slice(0, 400) } : {}) }));
+  const options = opts.slice(0, type === 'tf' ? 2 : 6).map((o: any, k: number) => ({ id: String.fromCharCode(65 + k), text: String(o?.text ?? '').slice(0, 400), correct: Boolean(o?.correct), ...(o?.why ? { why: String(o.why).slice(0, 400) } : {}), ...(o?.feedback ? { feedback: String(o.feedback).slice(0, 400) } : {}) }));
+  const ref = typeof b.materialRef === 'string' ? matchRef(b.materialRef, refs) : undefined;
   return { ...old, type, options,
+    ...(typeof b.materialRef === 'string' ? { materialRef: ref?.heading ?? '', materialWeek: ref?.week } : {}),
     text: typeof b.text === 'string' ? b.text.slice(0, 1500) : old.text,
     explanation: typeof b.explanation === 'string' ? b.explanation.slice(0, 1200) : old.explanation,
     difficulty: ['easy', 'medium', 'hard'].includes(b.difficulty) ? b.difficulty : old.difficulty,
@@ -965,7 +1104,7 @@ function editedQuestion(old: Question, b: any, competencies: string[]): Question
 on('PATCH', '/api/courses/:id/questions/:bank/:qid', async (p, req) => {
   const doc = course(p.id); const B = bankOf(doc, p.bank); busy(doc, B.job); const b = await body(req);
   const i = B.qs.findIndex((q) => q.id === p.qid); if (i < 0) throw bad('Unknown question.');
-  B.qs[i] = editedQuestion(B.qs[i], b, B.bank.competencies);
+  B.qs[i] = editedQuestion(B.qs[i], b, B.bank.competencies, B.bank.refs);
   B.changed(); save(doc); return doc;
 });
 on('DELETE', '/api/courses/:id/questions/:bank/:qid', async (p) => {
@@ -987,7 +1126,7 @@ on('POST', '/api/courses/:id/questions/:bank', async (p, req) => {
   const note = String(b.note ?? '').slice(0, 600);
   runJob(doc, { kind: B.job, label: 'Writing one more question', steps: ['Write the question', 'Check it independently'] }, async (ctl) => {
     const [q] = await writeQuestions(doc, B.bank, note, { count: 1, difficulty, type }, B.qs);
-    q.id = nextQid(B.qs, B.bank.idPrefix);
+    q.id = nextQid(B.qs, B.bank.idPrefix); placeKey(q, bestLetter(B.qs));
     ctl.step(1); await reviewQuestions(doc, [q], B.bank.material).catch(() => undefined);
     B.qs.push(q); B.changed();
   });
@@ -998,7 +1137,7 @@ on('POST', '/api/courses/:id/questions/:bank/:qid/rewrite', async (p, req) => {
   const q = B.qs.find((x) => x.id === p.qid); if (!q) throw bad('Unknown question.');
   const note = String(b.note ?? '').slice(0, 600);
   runJob(doc, { kind: B.job, label: `Rewriting question ${B.qs.indexOf(q) + 1}`, steps: ['Rewrite the question', 'Check it independently'] }, async (ctl) => {
-    const flags = flagsOf(quizChecks(B.qs, B.bank.settings), q.id);
+    const flags = flagsOf(B.check(), q.id);
     const nq = await rewriteQuestion(doc, B.bank, q, note, [...flags, ...(q.review?.notes ?? [])]);
     ctl.step(1); await reviewQuestions(doc, [nq], B.bank.material).catch(() => undefined);
     const i = B.qs.findIndex((x) => x.id === q.id); if (i >= 0) B.qs[i] = nq; B.changed();
@@ -1008,7 +1147,7 @@ on('POST', '/api/courses/:id/questions/:bank/:qid/rewrite', async (p, req) => {
 /** Improve every question a check or the independent review flagged (questions the lecturer edited are kept). */
 on('POST', '/api/courses/:id/questions/:bank/refine', async (p) => {
   const doc = course(p.id); const B = bankOf(doc, p.bank); busy(doc, B.job);
-  const checks = quizChecks(B.qs, B.bank.settings);
+  const checks = B.check();
   // all true/false statements with the same answer: the last one is turned around (its correct answer becomes the other one)
   const tfs = B.qs.filter((q) => q.type === 'tf'); const tfSame = tfs.length >= 2 && tfs.every((q) => q.options[0]?.correct === tfs[0].options[0]?.correct);
   const turn = tfSame ? tfs.filter((q) => !q.edited).at(-1)?.id : undefined;
@@ -1021,6 +1160,11 @@ on('POST', '/api/courses/:id/questions/:bank/refine', async (p) => {
     B.changed();
   });
   return doc;
+});
+/** Move the correct answers to a new balanced sequence of their own (questions the lecturer edited stay where they are). */
+on('POST', '/api/courses/:id/questions/:bank/shuffle', async (p) => {
+  const doc = course(p.id); const B = bankOf(doc, p.bank); busy(doc, B.job);
+  balanceKeys(B.qs, B.seed(), B.others()); B.changed(); save(doc); return doc;
 });
 /** Check every question again with the independent reviewer (after the lecturer's edits). */
 on('POST', '/api/courses/:id/questions/:bank/review', async (p) => {
@@ -1044,11 +1188,21 @@ on('PATCH', '/api/courses/:id/final/:kind', async (p, req) => {
   if (typeof b.markdown === 'string') { br.markdown = b.markdown.slice(0, 60_000); edited = true; }
   if (typeof b.guide === 'string') { br.guide = b.guide.slice(0, 60_000); edited = true; }
   if (Array.isArray(b.rubric)) { br.rubric = b.rubric.slice(0, 10).map((r: any) => ({ criterion: String(r?.criterion ?? '').slice(0, 160), weight: Math.max(0, Number(r?.weight) || 0), levels: (Array.isArray(r?.levels) ? r.levels : []).slice(0, 5).map((l: unknown) => String(l ?? '').slice(0, 400)) })); edited = true; }
+  if (typeof b.fileHandIn === 'boolean') br.fileHandIn = b.fileHandIn || undefined;
+  if (b.timeAllowed !== undefined) br.timeAllowed = Number(b.timeAllowed) > 0 ? Math.min(300, Math.round(Number(b.timeAllowed))) : undefined;
+  if (typeof b.guideNotes === 'string') { br.guideNotes = b.guideNotes.slice(0, 30_000); edited = true; }
+  // the lecturer's edits of the marking spec: the guide is rendered from it again, and the marking test is out of date until it is run again
+  if (Array.isArray(b.grading)) {
+    const clean = cleanGradingEdit(b.grading, br.grading ?? []); if (clean) { br.grading = clean; br.guide = renderGuide(br, doc.language); edited = true; }
+  }
   if (Array.isArray(b.outcomes)) { br.outcomes = b.outcomes.map((o: unknown) => String(o ?? '').trim()).filter(Boolean).slice(0, 5); edited = true; }
-  if (edited) { br.edited = true; if (br.state === 'APPROVED') br.state = 'IN_REVIEW'; br.checks = finalChecks(br); }
+  if (edited) { br.edited = true; if (br.state === 'APPROVED') br.state = 'IN_REVIEW'; br.checks = finalChecks(br, textStyle(doc), doc); }
   const apply = () => {
     if (typeof b.selected === 'boolean') br.selected = b.selected;
     if (b.points !== undefined) br.points = Math.max(0, Number(b.points) || 0);
+    // the first part chosen carries the whole final weight; a second one takes what is left
+    else if (b.selected === true && !br.points) { const rest = Math.round((doc.profile.finalPct - doc.final.branches.filter((x) => x.selected && x !== br).reduce((s, x) => s + x.points, 0)) * 10) / 10; br.points = rest > 0 ? rest : 0; }
+    if (b.selected === false) br.points = 0;
     syncFinalWeek(doc);
   };
   // After the outline is approved, a different set of parts or points changes week 8: record it so it is approved again.
@@ -1068,6 +1222,7 @@ on('POST', '/api/courses/:id/final/generate', async (p, req) => {
     const br = sel.find((x) => x.kind === kind); if (!br || !o) continue;
     if (typeof o.notes === 'string') br.notes = o.notes.trim().slice(0, 1500) || undefined;
     if (typeof o.format === 'string') br.format = o.format.trim().slice(0, 160) || undefined;
+    if (typeof o.fileHandIn === 'boolean') br.fileHandIn = o.fileHandIn || undefined;
     if (o.quizSettings) br.quizSettings = cleanSettings(o.quizSettings, { ...QUIZ_DEFAULTS, count: 20 });
   }
   // Default: only parts that do not exist yet. { kinds } (or { kind }) creates those parts again (unless approved).
@@ -1087,9 +1242,18 @@ on('POST', '/api/courses/:id/final/generate', async (p, req) => {
   });
   return doc;
 });
+on('POST', '/api/courses/:id/final/:kind/test-marking', async (p) => {
+  const doc = course(p.id); busy(doc, 'final'); const b = doc.final.branches.find((x) => x.kind === p.kind);
+  if (!b?.markdown || !b.grading?.length) throw bad('Create this part first: it has no marking yet.');
+  const spec = b.grading;
+  runJob(doc, { kind: 'final', label: `Testing the marking of the ${b.label.toLowerCase()}`, steps: ['Write test answers', 'Mark them with this marking'] }, async (ctl) => {
+    ctl.step(1); b.markingTest = await testMarking(doc, { ...b, grading: spec }); b.checks = finalChecks(b, textStyle(doc), doc); save(doc);
+  });
+  return doc;
+});
 on('POST', '/api/courses/:id/final/:kind/approve', async (p) => {
   const doc = course(p.id); const b = doc.final.branches.find((x) => x.kind === p.kind); if (!b?.markdown) throw bad('This part is not created yet.');
-  b.checks = finalChecks(b);
+  b.checks = finalChecks(b, textStyle(doc), doc);
   if (b.checks.some((c) => c.level === 'fix')) throw bad('Fix the items marked "Fix this" first.');
   b.state = 'APPROVED'; save(doc); return doc;
 });
@@ -1229,7 +1393,7 @@ on('POST', '/api/courses/:id/assistant/:msg/:action', async (p) => {
     if (pt.field === 'design') { applyDesign(s, JSON.parse(m.suggestion.after)); if (s.avatar?.recommended) recommendAvatars(v, styleOf(doc, v)); }
     else if (pt.field === 'title') s.title = m.suggestion.after;
     else if (pt.field === 'bullets') s.bullets = m.suggestion.after.split(/\n+/).map((x) => x.replace(/^[-•*\d.)\s]+/, '').trim()).filter(Boolean).slice(0, 4);
-    else { s.narration = m.suggestion.after; s.audioUrl = undefined; s.audioSec = undefined; s.subtitle = undefined; s.voiceId = undefined; if (v.steps.voice === 'DONE') v.steps.voice = 'NOT_STARTED'; }
+    else { s.narration = m.suggestion.after; s.audioUrl = undefined; s.audioSec = undefined; s.subtitle = undefined; s.voiceId = undefined; s.times = undefined; s.sound = undefined; s.spoken = undefined; if (v.steps.voice === 'DONE') v.steps.voice = 'NOT_STARTED'; }
     if (pt.field !== 'narration' && pt.field !== 'design' && styleOf(doc, v).mode === 'image') { s.imageUrl = undefined; if (v.steps.slides === 'DONE') v.steps.slides = 'NOT_STARTED'; }
     if (v.videoUrl) invalidateRender(v);
     v.checks = storyboardChecks(doc, v);
@@ -1271,6 +1435,25 @@ on('POST', '/api/courses/:id/repair', async (p, req) => {
   save(doc); return doc;
 });
 
+// brief 08: the pre-publish table, and the lecturer's "Looked at" ticks (name and time are stored with each tick)
+on('GET', '/api/courses/:id/qc', async (p) => {
+  const doc = course(p.id); const t0 = Date.now();
+  if (stampExamples(doc)) save(doc); // where the examples come from, as machine metadata (brief 08)
+  const rows = runQc(doc, listDocs()).map((r) => ({ ...r, key: ackKey(r), looked: r.level === 'check' ? doc.qcAck?.[ackKey(r)] ?? null : null }));
+  return { at: new Date().toISOString(), ms: Date.now() - t0, rows };
+});
+on('POST', '/api/courses/:id/qc/ack', async (p, req) => {
+  const doc = course(p.id); const b = await body(req) as { key?: string; by?: string; undo?: boolean };
+  if (!b.key) throw bad('Which row?');
+  const rows = runQc(doc, listDocs());
+  const row = rows.find((r) => ackKey(r) === b.key);
+  if (!row) throw bad('That row is not in the checks any more.');
+  if (row.level === 'fix') throw bad('A “Fix this” row cannot be ticked. Fix the content instead.');
+  doc.qcAck = { ...(doc.qcAck ?? {}) };
+  if (b.undo) delete doc.qcAck[b.key];
+  else { const by = String(b.by ?? '').trim().slice(0, 80); if (!by) throw bad('Write your name so the tick shows who looked.'); doc.qcAck[b.key] = { at: new Date().toISOString(), by }; }
+  save(doc); return doc;
+});
 on('POST', '/api/courses/:id/export', async (p) => { const doc = course(p.id); buildExports(doc); save(doc); return doc; });
 on('POST', '/api/courses/:id/send', async (p) => {
   const doc = course(p.id); const j = journey(doc);

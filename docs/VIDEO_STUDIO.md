@@ -57,7 +57,7 @@ again”, and its approval is reset.
 
 | Change | Why |
 |---|---|
-| LatentSync lip-sync and the video2x upscale are off | As asked: the loop is used as it is. The presenter's mouth does not follow the voice. |
+| LatentSync lip-sync is back on when `LIPSYNC_ENGINE=latentsync` (5 December 2026, see §12); the video2x upscale is still off | Lip-sync was off on request in round 1, so the mouth did not follow the voice (pilot feedback PT-0026). The upscale needs a local video2x install, which is not set up. |
 | Chroma key `chromakey=…:0.11:0.05` + despill 0.25 instead of `colorkey=0x14a045:0.25:0.02` + despill 0.5 | The Module 10 key was tuned on upscaled lip-sync clips; on the raw loops it ate into Prof. Arman's shiny blue suit (blocky grey patches). Compared side by side on suit and hair edges. |
 | Hermawan loops scaled to 72 % on matching green | His loops are 1080×1920 and filmed closer; without this he looked about 40 % larger than Prof. Arman. |
 | Speech model stays `fal-ai/minimax/speech-2.8-turbo` | Same model as the course; it accepts Hermawan's `voice_modify` settings (checked). |
@@ -131,6 +131,7 @@ job. Treat it as untested until the first real use.
 - **Frameworks are not improvised.** Slides draw the register's parts in order; unchecked frameworks are flagged.
 - **Case beats keep their shape.** A race needs at least 3 runners, a 3D world at least 4 values; otherwise the beat becomes an evidence card or race.
 - **Fictional cases are labelled** “fictional teaching case” on the first beat.
+- **Plain language (brief 01).** The plan check lists two more rows: *Narration is plain English* (short sentences, no stock phrases or dashes, the course terms said in English) and *Subtitles follow the course style* (“Anda”, the course term for each idea, short sentences). They reuse the checks of the written materials (`shared/style.ts`); a chat leftover or another word than “Anda” in a subtitle is *Fix this*, the rest is *Check*.
 
 ## 9. QA of round 2 (Module 6, week 1)
 
@@ -269,3 +270,33 @@ Set up (Start.tsx): slides · presenter and voice · worked example look · subt
 - Numbers are read by `parseAmount` (English and Indonesian separators, juta/million, signs).
 - Prices: text calls use this course's measured spend per call. Voice and pictures need `RACIKILMU_PRICE_VOICE_PER_1K_CHARS` and `RACIKILMU_PRICE_IMAGE` in `.env`.
 - Test servers: `RACIKILMU_DATA` (in `server/util.ts`) moves the data folder, and `RACIKILMU_PORT` / `RACIKILMU_WEB_PORT` (in `vite.config.ts`) move the ports, so a test copy can run beside the main one.
+
+## 12. Presenter and lip-sync switched on, not run yet (5 December 2026)
+
+Asked by the user: switch on every presenter feature for the next module, without running any paid step now.
+
+- **Presenter:** on by default (decision D2). `CourseProfile.presenter` is now `true` for new courses; the new-course page says Prof. Arman presents the videos. Each video can still choose "No presenter".
+- **Lip-sync (LatentSync on fal):** on when `.env` has `LIPSYNC_ENGINE=latentsync` and the video's "Lips follow the voice" switch (Look › Presenter, `VideoStyle.lipSync`) is not off.
+  - When the video is put together (`assemble` → `makeLipSync` in `server/video.ts`), each slide that shows the presenter gets one clip from `fal-ai/latentsync`: the slide's gesture loop (720×768, 25 fps) and its voice with 1.5 s of silence after it (`LIPSYNC_TAIL`; LatentSync cuts the last syllable without it, guide `03_5_AVATAR_GENERATION.md`). Input: `video_url`, `audio_url`, `guidance_scale` 1.0, `loop_mode` pingpong, `seed` 42.
+  - Files go to fal through its file storage (`uploadFile` in `server/fal.ts`: ask for an upload address, then PUT the bytes).
+  - The clip is kept as `lipsync_NN.mp4` with `Slide.lipSync` (key = mode, presenter/gesture, voice-file hash) and made again only when the voice or the gesture changes.
+  - In the master pass each clip is keyed, framed, moved to its slide's start (`setpts=PTS-STARTPTS+start/TB`) and shown only during the slide (`lipSyncOverlay` in `shared/video.ts`, `eof_action=pass`). Slides without a clip keep the plain loop.
+  - A failed clip stops the build with the slide number and how to build without lip-sync (no silent switch back).
+  - Cost: one paid call per presenter slide (about 6 per 5-minute video). The cost table shows "Move the presenter's lips with the voice (N clips)" with the minutes of presenter video; dollars only when `RACIKILMU_PRICE_LIPSYNC_PER_MIN` is set.
+- **Test mode (free):** `RACIKILMU_LIPSYNC_TEST=1` makes stand-in clips on this computer instead (the loop cut to the speech; lips do not move), so the whole build path can be tested without paying. The built video records `built.lipSync` as `latentsync`, `test` or `off`.
+
+**Checked (no paid call made):** unit tests in `shared/video.test.ts` (engine, on/off, which slides need a clip, re-make after a new voice or gesture, cost units, the overlay filter). A free render on this computer put a stand-in clip made from Prof. Arman's real loop through the app's own filter lines: presenter pixels in the presenter box 0 % before the slide, 35 % and 34 % during it, 0 % after; the green key was clean.
+
+**Not checked yet, because nothing paid was run:** the fal upload call, the LatentSync reply, and how the green key behaves on a LatentSync clip (Module 10 needed a different key for upscaled lip-sync clips). First run for the next module: one short video, then look at the presenter before making the rest. Brief 03 §3.5 adds the side-by-side test of lip-sync models.
+
+## 13. Videos after a new outline, and the video's own case (QA, 7 December 2026)
+
+Found in the brief 10 test run, fixed in code:
+
+- **A video the outline no longer plans.** After the outline was planned again with one video a week instead of two, the old records (V1B, V2B, …) stayed. Their plan button failed with "This video is no longer in the outline", and the video step could never be done.
+  - Now `ensureVideos` keeps a record only when the outline still plans its item or when work was made for it (slides or a made video). Nothing made is deleted (`keepVideos` in `shared/outline.ts`).
+  - The journey counts only videos the outline plans, and the video list hides empty records the outline no longer plans.
+- **The video retold the reading's example.** V1A told the reading's opening case again in other words (the same 200 catering packs and Rp30 juta). The five-word overlap check stayed at 7%, because the words were different.
+  - The storyboard prompt now lists the distinctive numbers of the reading's examples and asks for a different case, with other people and other numbers (`caseNumbers` in `shared/narration.ts`).
+  - The new storyboard check `same_case` ("The video has its own case") flags a video that uses two of those numbers, or one number with one of the reading's names (a second run told the reading's "online shop in Bandung, Rp80 juta" again). Years and counts under 10 are not counted.
+  - The NUMBERS rule no longer forces the reading's numbers: facts and statistics still come only from the sources, but a situation introduced with "Imagine…" may use simple round numbers of its own.

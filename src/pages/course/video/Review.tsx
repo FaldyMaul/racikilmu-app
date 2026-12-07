@@ -29,9 +29,9 @@ export function PlanCheckBar({ doc, v, style, lib, onOpen }: { doc: CourseDoc; v
   const hasCase = v.slides.some((s) => s.block === 'case');
   const better = v.slides.filter((s) => s.suggest && s.block !== 'case');
   const autoMake = !!v.setup?.autoMake;
-  const u = videoUnits(v, style);
-  const rows = costRows({ prices, planned: true, textCalls: 0, caseLook: 'none', voiceClips: u.voiceClips, voiceChars: u.voiceChars, voiceLabel: style.voice.label, pictures: u.pictures, subtitles: u.subtitleCalls > 0, mode: style.mode, presenter: style.presenter });
-  const paid = [u.voiceClips ? `${u.voiceClips} voice clips` : '', u.pictures ? `${u.pictures} AI pictures` : ''].filter(Boolean).join(' and ');
+  const u = videoUnits(v, style, lib?.lipSync?.engine);
+  const rows = costRows({ prices, planned: true, textCalls: 0, caseLook: 'none', voiceClips: u.voiceClips, voiceChars: u.voiceChars, voiceLabel: style.voice.label, pictures: u.pictures, subtitles: u.subtitleCalls > 0, mode: style.mode, presenter: style.presenter, lipSyncClips: u.lipSyncClips, lipSyncSec: u.lipSyncSec, lipSyncTest: lib?.lipSync?.test });
+  const paid = [u.voiceClips ? `${u.voiceClips} voice clips` : '', u.pictures ? `${u.pictures} AI pictures` : '', u.lipSyncClips && !lib?.lipSync?.test ? `${u.lipSyncClips} lip-sync clips` : ''].filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' and $1');
   const patchStyle = (p: Partial<VideoStyle>, done: string) => act(doc.id, 'PATCH', '/video-style', { style: p, videoId: v.style ? v.id : undefined }, done);
   const approve = () => act(doc.id, 'POST', `/videos/${v.id}/approve/check`, undefined, autoMake ? 'Plan approved. Making the video now.' : 'Plan approved. You can make the video now.');
 

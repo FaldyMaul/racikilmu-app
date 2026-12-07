@@ -4,7 +4,8 @@
  * Benchmark: Module 10/11 video builders (projects/module-1x/.../render_video_*_master.py):
  *   green-screen loop 720x1280 → crop 720x768 (upper body) → ping-pong loop → colour key + despill
  *   → 750x800 waist-up at x=1260 (right) / x=-60 (left), y=280; bust 780x780 at y=300.
- * Lip-sync (LatentSync) is switched off: the loop plays as it is.
+ * Lip-sync (LatentSync on fal) is on when LIPSYNC_ENGINE=latentsync: each presenter slide gets a clip whose lips follow
+ * the voice (server/video.ts makeLipSync); with it off, or for "No presenter", the loop plays as it is.
  *
  * Source files stay where they are (projects/assets); prepared copies go to server-data/library.
  */
@@ -15,7 +16,7 @@ import { promisify } from 'node:util';
 import ffmpegStatic from 'ffmpeg-static';
 import type { AssetDoc, CustomVoice, PresenterId, VoiceChoice } from '../shared/course.ts';
 import { speech, type VoiceSpec } from './fal.ts';
-import { APP_DIR, DATA_DIR, ENV, now } from './util.ts';
+import { APP_DIR, DATA_DIR, ENV, SETTINGS, now } from './util.ts';
 import { comingBack, syncLibrary } from './storage.ts';
 import { AVATAR_BOX } from '../shared/video.ts';
 
@@ -40,7 +41,7 @@ export interface Presenter {
 export const PRESENTERS: Record<PresenterId, Presenter> = {
   arman: {
     id: 'arman', name: 'Prof. Arman', title: 'Lead lecturer',
-    voice: { id: 'Voiceb2cbdef81790612411', speed: 1, label: 'Prof. Arman voice' },
+    voice: { id: 'Voiceb2cbdef81790612411', speed: 0.95, label: 'Prof. Arman voice' },
     key: '0x19A54A',
     norm: 'scale=720:1280:flags=lanczos',
     poses: [
@@ -332,6 +333,8 @@ export async function libraryInfo() {
     assets,
     outroUrl: existsSync(OUTRO_COPY()) ? libUrl('assets/outro.mp4') : undefined,
     frames: FRAMES,
+    /** The lip-sync the server offers; "test" = stand-in clips made on this computer (no AI call, lips do not move). */
+    lipSync: { engine: SETTINGS.lipSyncEngine, test: SETTINGS.lipSyncTest },
     at: now(),
   };
 }

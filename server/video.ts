@@ -5,25 +5,33 @@
  *   → master render with ffmpeg: presenter loop (keyed green screen, no lip-sync),
  *     logos, burned subtitles, closing outro.
  */
+import { caseNames, caseNumbers, sameCase } from '../shared/narration.ts';
+import { keepVideos } from '../shared/outline.ts';
 import { execFile } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import { promisify } from 'node:util';
 import ffmpegStatic from 'ffmpeg-static';
 import type { AvatarSide, Check, CourseDoc, Slide, SlideLayout, SubtitleStyle, VideoDoc, VideoStep, VideoStyle } from '../shared/course.ts';
-import { image, llmJson, speech } from './fal.ts';
+import { image, lipSync, llmJson, speech } from './fal.ts';
 import { filesDir, fileUrl } from './store.ts';
-import { findItem, system, weekSection } from './pipeline.ts';
+import { findItem, system, termsFor, weekSection } from './pipeline.ts';
+import { splitForPolish } from '../shared/style.ts';
+import { NARRATION_EN, hasPurposeSentence, narrationLevel, overlapShare, sentencesOf, speakable, watchQuestions } from '../shared/narration.ts';
+import { breakLines, buildCues, cueProblems, mixedNumbers, normalizeNumbers, sentenceTimes, srtOf, vttOf, type Cue } from '../shared/subtitles.ts';
+import { audioProblems, loudnormFilter, parseLoudnorm, parseSilences } from '../shared/audio.ts';
+import { SPEECH_EN, SUBTITLES_ID, SUBTITLE_TERMS_RULE, languageChecks, styleSummary, subtitleTerms } from '../shared/style.ts';
 import { CASE_LAYOUTS, LAYOUT_GROUPS, PALETTES, SYSTEMS } from '../shared/themes.ts';
 import type { CaseLook, CaseSource, RealCase, Theme } from '../shared/course.ts';
 import { cleanScene, kitGuide, sceneNumbers } from '../shared/casekit.ts';
 import { findRealCases, looksLikeFile, numbersIn } from './cases.ts';
 import { SCENE_LAYOUTS } from './case_scene.ts';
-import { ENV, words } from './util.ts';
+import { ENV, SETTINGS, sha256, words } from './util.ts';
 import type { JobCtl } from './store.ts';
 import { FRAMES, LIB_DIR, PRESENTERS, builtInAssets, ensurePose, keyFilter, outroFile, voiceSpec } from './library.ts';
+import { commonWords } from './wordlists.ts';
 import { Capture, ICONS, captureSlide, ensureFonts, ensureVendor, needsWebgl, slidePage, treeRssMb } from './slides_html.ts';
-import { WPM, defaultLayout, estSec, pictureBox, recommendedStyle, slideDur } from '../shared/video.ts';
+import { LIPSYNC_TAIL, WPM, calmPoses, defaultLayout, presenterGaps, estSec, lipSyncOn, lipSyncOverlay, lipSyncPose, pictureBox, recommendedStyle, slideDur } from '../shared/video.ts';
 import { parseAmount } from '../shared/numbers.ts';
 export { parseAmount };
 export { recommendedStyle };
@@ -52,6 +60,8 @@ export function ensureVideos(doc: CourseDoc) {
       }
     }
   }
+  // a video the outline no longer plans goes when nothing was made for it yet (QA 2026-12-07); work is never deleted
+  if (doc.outline) doc.videos = keepVideos(doc.videos, doc.outline.weeks);
   doc.videos.sort((a, b) => a.week - b.week || a.id.localeCompare(b.id));
   // Audio made before voices were selectable was recorded with the course voice.
   for (const v of doc.videos) for (const s of v.slides) if (s.audioUrl && !s.voiceId) s.voiceId = doc.profile.voiceId;
@@ -122,6 +132,11 @@ export function recommendAvatars(v: VideoDoc, style: VideoStyle, force = false) 
         : ['cards', 'compare', 'steps'].includes(layout) || s.kind === 'case' ? 'explain_both' : 'explain_one';
     s.avatar = { side, frame, pose: has(pose) ? pose : p.poses[0].id, recommended: true };
   }
+  // calm movement (brief 03): the one-hand loop by default, another gesture only now and then, never on two slides in a row
+  if (p) {
+    const shown = v.slides.filter((s) => s.avatar && s.avatar.side !== 'none' && s.avatar.recommended);
+    calmPoses(shown.map((s) => s.avatar!.pose), p.poses.some((x) => x.id === 'explain_one') ? 'explain_one' : p.poses[0].id).forEach((pose, i) => { shown[i].avatar!.pose = pose; });
+  }
 }
 
 /* ------------------------------ storyboard ------------------------------ */
@@ -133,7 +148,7 @@ const LAYOUT_GUIDE = `"layout" is one of: ${LAYOUT_GROUPS.filter((g) => g.id !==
 "chart" (chart, statgrid): {"type": "bar" | "line" | "donut", "unit": "%" or "Rp" or "jars" etc., "series": [{"label": "...", "value": 12.5, "note": "optional"}], "source": "where the numbers come from"}.
 "diagram" (diagram): {"nodes": [3-6 {"id": "a", "label": "max 4 words", "icon": one of the icons, "note": "optional, max 6 words"}], "edges": [{"from": "a", "to": "b", "label": "max 3 words: what passes along"}]} — drawn as boxes joined by labelled SVG arrows; give 2-7 edges.
 "frameworkId" (framework): the id of one framework from the list below; the slide redraws it exactly.
-NUMBERS: use only numbers that appear in the SOURCES. Never invent statistics. If the sources have no numbers for a chart, choose a non-data layout.`;
+NUMBERS: facts and statistics (about real companies, markets, laws or data) use only numbers that appear in the SOURCES; never invent statistics. A practice situation introduced with "Imagine…" may use simple round numbers of its own, different from the reading's example, and they are said as part of the imagined situation, never as facts. If the sources have no numbers for a chart of real data, choose a non-data layout.`;
 const CASE_GUIDE = `Each beat: "layout" (evidence | trap | race | world3d | formula | table), "title" (max 8 words), "narration" (25-50 spoken words), "bullets" (0-1 short line shown under the visual), plus:
 evidence: "chart": {"unit": "...", "series": [2-4 {"label","value","note"}], "source": "..."} = the headline result of the case;
 trap: "trap": {"myth": "the tempting wrong idea, one sentence", "reality": "what the numbers show, one sentence"};
@@ -142,33 +157,51 @@ world3d: "chart": {"unit": "...", "series": [4-12 values over time or across ite
 formula: "formula": {"parts": [2-3 {"label","value"}], "op": "+" | "-" | "x" | "/", "result": {"label","value"}} — the result must be the correct arithmetic. When some parts are added and others taken away (cash in and cash out, revenue and costs), use "op": "+" and give every part that is taken away as a NEGATIVE value (for example {"label": "Salary paid", "value": -15000000});
 table: "table": {"head": [3-4 column names], "rows": [3-5 rows of short cells]} = transfer the case to the student's own decision.`;
 
+/** A case number as a person reads it: "30000000" → "30.000.000", "15%" stays. */
+const showNumber = (n: string) => (n.endsWith('%') ? n : Number(n).toLocaleString('id-ID'));
+/** What the students have just read, for the video writer: the video shows the ideas in action instead of repeating them (brief 03 §3.3). */
+function readingBlock(doc: CourseDoc, week: { week: number; items: { key: string; type: string }[]; coreConcepts?: { id: string; name: string; en?: string }[] }, w: number, conceptIds?: string[]) {
+  const key = week.items.find((i) => i.type === 'reading_material')?.key;
+  const md = key ? doc.content[w]?.items[key]?.markdown ?? '' : '';
+  if (!md) return 'WHAT STUDENTS HAVE JUST READ: (the reading is not written yet)';
+  const concepts = (week.coreConcepts ?? []).filter((c) => !conceptIds?.length || conceptIds.includes(c.id)).map((c) => `${c.name}${c.en ? ` (${c.en})` : ''}`);
+  const qs = watchQuestions(md);
+  // QA 2026-12-07: a video re-told the reading's opening case in other words; name its numbers so the video picks its own
+  const nums = caseNumbers(splitForPolish(md).body).slice(0, 10).map(showNumber); const names = caseNames(splitForPolish(md).body).slice(0, 8);
+  return `WHAT STUDENTS HAVE JUST READ (in Indonesian): they know these concepts and terms. Do not explain them again from the start; show them in action and answer the questions the reading asked them to watch for.
+${concepts.length ? `Core concepts of this video: ${concepts.join('; ')}\n` : ''}${qs.length ? `Questions the reading asked them to watch for in this video:\n${qs.map((q) => `- ${q}`).join('\n')}\n` : ''}${nums.length || names.length ? `The reading's own examples use ${[names.length ? `these names: ${names.join(', ')}` : '', nums.length ? `these numbers: ${nums.join(', ')}` : ''].filter(Boolean).join(' and ')}. Your example or case is a different one: another kind of business in another place, other people, other numbers. Never retell the reading's example, even in other words.\n` : ''}The reading:
+${splitForPolish(md).body.slice(0, 6000)}`;
+}
+
 export async function makeStoryboard(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   const f = findItem(doc, v.itemKey);
   if (!f) throw new Error('This video is no longer in the outline.');
   const partB = v.id.endsWith('B');
-  const reading = Object.entries(doc.content[v.week]?.items ?? {}).find(([k]) => f.week.items.find((i) => i.key === k)?.type === 'reading_material')?.[1].markdown ?? '';
   const { minMinutes, maxMinutes } = doc.profile;
   const target = Math.round(((minMinutes + maxMinutes) / 2) * WPM * 0.85);
   ctl.step(0);
   const j = await llmJson<{ slides: (Omit<Slide, 'n'>)[] }>(doc, {
-    system: system(doc, 'the video producer (Sinema)'),
+    system: `${system(doc, 'the video producer (Sinema)', 'en')}
+${SPEECH_EN}`,
     prompt: `Write the storyboard for a short lecture video: "${f.item.title}" (week ${v.week}, "${f.week.title}").
-${partB ? 'This is part B: apply the idea to one worked case. Spend 3 or 4 slides walking through the case step by step with numbers; prefer a real case from the sources and say where it comes from; if the sources have none, introduce a practice situation with "Imagine…" (never call it fictional).' : 'This is part A: explain the core concept clearly, with one short example.'}
+${partB ? 'This is part B (job: worked case): apply the ideas to ONE worked case that is different from the small example in the reading. Spend 3 or 4 slides walking through the case step by step with numbers; prefer a real case from the sources and say where it comes from; if the sources have none, introduce a practice situation with "Imagine…" (never call it fictional).' : `This is part A (job: ${f.item.job === 'demonstration' ? 'demonstration, show how the method is done' : 'visual explainer, draw the hardest core concept as a picture that moves'}): show the idea in action, with one short example. It is not a summary of the reading.`}
 What it must cover: ${f.item.description}
 Outcomes: ${f.item.outcomes.join(' / ')}
 
-The narration is spoken in English by the lecturer. ALL slide text (titles, bullets, items, including the title slide) is English: translate the video title above if it is in another language. Students get Indonesian subtitles.
+The narration is spoken in English by the lecturer. ALL slide text (titles, bullets, items, including the title slide) is English: translate the video title above if it is in another language. Students get Indonesian subtitles, written together with the narration: every English sentence has its Indonesian pair.
+${NARRATION_EN}
+FIRST SLIDE: its first sentences say what the student will see and why ("In this video you will see how …").
+${termsFor(doc, v.week, 'en')}
+${SUBTITLES_ID}
+${readingBlock(doc, f.week, v.week, f.item.concepts)}
 Make 7 to 9 slides. First slide kind "title", last slide kind "summary" with the key takeaways and what to do next. Others "concept" or "case".
-Each slide: "kind", "title" (max 7 words), "bullets" (0-3 bullets, max 9 words each), "narration" (45-65 words, natural speech, no bullet reading, no internal codes), "teachingJob" (why this slide is here, one sentence), "layout", "eyebrow", "items", "stat", "chart", "diagram", "frameworkId".
+Each slide: "kind", "title" (max 7 words), "bullets" (0-3 bullets, max 9 words each), "narration" (a list of pairs, one per English sentence: {"en": "one sentence of 8 to 18 words", "id": "its Indonesian subtitle, at most 84 characters, numbers the Indonesian way: Rp12,5 juta, 35%, 0,4"}; 45-65 English words in all, natural speech, no bullet reading, no internal codes), "teachingJob" (why this slide is here, one sentence), "layout", "eyebrow", "items", "stat", "chart", "diagram", "frameworkId".
 ${LAYOUT_GUIDE}
 ${DESIGN_GUIDE}
 FRAMEWORKS you may draw with layout "framework" (use the exact element names in the narration):
 ${frameworkList(doc, v.week)}
 Use a variety of layouts. Total narration about ${target} words so the video lasts ${minMinutes}-${maxMinutes} minutes.
-Return JSON: {"slides": [{"kind": "title", "title": "...", "bullets": [], "narration": "...", "teachingJob": "...", "layout": "title", "items": [], "stat": null}]}
-
-SOURCES — this week's reading:
-${reading.slice(0, 9000) || '(not written yet)'}`,
+Return JSON: {"slides": [{"kind": "title", "title": "...", "bullets": [], "narration": [{"en": "...", "id": "..."}], "teachingJob": "...", "layout": "title", "items": [], "stat": null}]}`,
     maxTokens: 7000, temperature: 0.5,
   }, (x) => (!Array.isArray(x?.slides) || x.slides.length < 5 ? 'need 7-9 slides' : null));
   v.slides = j.slides.slice(0, 10).map((s, i) => cleanSlide(s, i + 1));
@@ -181,6 +214,12 @@ function cleanSlide(s: any, n: number): Slide {
   const out: Slide = {
     n, kind, title: String(s.title ?? '').slice(0, 80), bullets: (s.bullets ?? []).slice(0, 3).map(String), narration: String(s.narration ?? ''), teachingJob: String(s.teachingJob ?? ''),
   };
+  // brief 03: the narration comes as English/Indonesian pairs, one per sentence; the plain texts are these joined
+  if (Array.isArray(s.narration)) {
+    const lines = s.narration.map((p: any) => ({ en: String(p?.en ?? '').trim(), id: normalizeNumbers(String(p?.id ?? '').trim()) })).filter((p: { en: string }) => p.en);
+    out.lines = lines; out.narration = lines.map((p: { en: string }) => p.en).join(' ');
+    if (lines.every((p: { id: string }) => p.id)) out.subtitle = lines.map((p: { id: string }) => p.id).join(' ');
+  }
   applyDesign(out, s);
   return out;
 }
@@ -230,7 +269,7 @@ export async function designSlides(doc: CourseDoc, v: VideoDoc, onlyMissing = tr
   const todo = v.slides.filter((s) => !onlyMissing || !s.layout);
   if (!todo.length) return;
   const j = await llmJson<{ slides: { n: number; layout: string; items?: unknown[]; stat?: unknown }[] }>(doc, {
-    system: system(doc, 'the slide designer'),
+    system: system(doc, 'the slide designer', 'en'),
     prompt: `Design these lecture slides for an HTML/CSS layout. Keep the meaning; do not add facts or numbers that are not in the slide or narration. All text in English.
 ${LAYOUT_GUIDE}
 ${DESIGN_GUIDE}
@@ -276,7 +315,7 @@ export function storyboardChecks(doc: CourseDoc, v: VideoDoc): Check[] {
   const overused = [...counts].filter(([l, c]) => !['title', 'summary'].includes(l) && c > Math.max(2, Math.ceil(own.length / 4))).map(([l]) => LOOK_NAME[l] ?? l);
   const twins = own.filter((s, i) => i && !['title', 'summary'].includes(s.layout ?? '') && (s.layout ?? defaultLayout(s)) === (own[i - 1].layout ?? defaultLayout(own[i - 1]))).map((s) => s.n);
   return [
-    { id: 'numbers', name: 'Numbers come from your files', what: 'Every number on screen appears in this week’s reading, the curriculum document or your team’s list of checked facts.', ok: !unsourced.length, level: unsourced.length ? 'check' : 'ok', detail: unsourced.length ? `Check scene${unsourced.length > 1 ? 's' : ''} ${unsourced.map((s) => s.n).join(', ')}: these numbers are not in your files (${[...new Set(unsourced.flatMap((s) => screenNumbers(s).filter((x) => !corpus.has(x))))].slice(0, 6).join(', ')})` : 'All numbers found' },
+    { id: 'numbers', name: 'Numbers come from your files', what: 'Every number on screen appears in this week’s reading, the curriculum document or your team’s list of checked facts.', ok: !unsourced.length, level: unsourced.length ? 'check' : 'ok', detail: unsourced.length ? `Check scene${unsourced.length > 1 ? 's' : ''} ${unsourced.map((s) => s.n).join(', ')}: these numbers are not in your files (${[...new Set(unsourced.flatMap((s) => screenNumbers(s).filter((x) => !corpus.has(x))))].slice(0, 6).join(', ')})${v.slides.some((s) => /\b(imagine|bayangkan)\b/i.test(`${s.narration ?? ''} ${s.subtitle ?? ''}`)) ? '. Numbers of the situation the video asks students to imagine are fine; check none is said as a fact' : ''}` : 'All numbers found' },
     { id: 'frameworks', name: 'Models from books are checked', what: 'Models drawn on slides were checked by you against the book.', ok: !fwUnchecked.length, level: fwUnchecked.length ? 'check' : 'ok', detail: fwUnchecked.length ? `Scenes ${fwUnchecked.map((s) => s.n).join(', ')} use a model you have not checked yet` : 'All checked or none used' },
     { id: 'zeros', name: 'Calculations and charts show numbers', what: 'Every calculation, chart and key result has its values filled in.', ok: !empty.length, level: empty.length ? 'fix' : 'ok', detail: empty.length ? `Scene${empty.length > 1 ? 's' : ''} ${empty.map((s) => s.n).join(', ')} show${empty.length > 1 ? '' : 's'} no numbers. Fill in the values on the slide.` : 'All filled in' },
     { id: 'signs', name: 'Money in is added, money out is taken away', what: 'In a calculation, amounts paid out (salaries, costs, tax) are taken away and amounts coming in are added.', ok: !signErr.length, level: signErr.length ? 'check' : 'ok', detail: signErr.length ? signErr.map((s) => s.formula!.op === '+' ? `Scene ${s.n} adds “${signHit(s)!.label}”. If it is money going out, enter it as a negative number on the slide.` : `Scene ${s.n} takes away “${signHit(s)!.label}”. If it is money coming in, use + and enter money going out as negative numbers.`).join(' ') : 'All calculations look right' },
@@ -285,7 +324,87 @@ export function storyboardChecks(doc: CourseDoc, v: VideoDoc): Check[] {
     { id: 'pace', name: 'No slide talks too long', what: 'At most 80 spoken words per slide.', ok: !longSlides.length, level: longSlides.length ? 'check' : 'ok', detail: longSlides.length ? `Slides ${longSlides.map((s) => s.n).join(', ')} are long` : 'All slides fine' },
     { id: 'busy', name: 'Slides are not crowded', what: 'Short title, at most 3 short bullets.', ok: !busy.length, level: busy.length ? 'check' : 'ok', detail: busy.length ? `Slides ${busy.map((s) => s.n).join(', ')} have too much text` : 'All slides are clean' },
     { id: 'codes', name: 'No internal codes', what: 'Nothing like item numbers or outcome codes.', ok: !codes.length, level: codes.length ? 'fix' : 'ok', detail: codes.length ? `Slides ${codes.map((s) => s.n).join(', ')}` : 'None found' },
+    // brief 01: the language checks of the materials, reused for what students hear and read in the video
+    ...styleRows(doc, v),
+    // brief 03: easy English, the video's own job, subtitle cues, numbers and sound
+    ...videoRows(doc, v),
   ];
+}
+
+/** The narration (English) and the Indonesian subtitles against the shared style checks (shared/style.ts). */
+function styleRows(doc: CourseDoc, v: VideoDoc): Check[] {
+  const terms = doc.terms ?? [];
+  const rows = (xs: Slide[], text: (s: Slide) => string) => xs.map((s) => ({ key: String(s.n), type: 'video_lecture' as const, md: text(s), label: `Slide ${s.n}` }));
+  const said = v.slides.filter((s) => s.narration?.trim());
+  const out = said.length ? [styleSummary('narration_style', 'Narration is plain English', 'Short sentences, no stock phrases or dashes, calm emphasis, the course terms said in English.',
+    languageChecks(rows(said, (s) => s.narration), { lang: 'en', terms, short: true }))] : [];
+  const subs = doc.profile.subtitleLanguage === 'id-ID' ? v.slides.filter((s) => s.subtitle?.trim()) : [];
+  if (subs.length) out.push(styleSummary('subtitle_style', 'Subtitles follow the course style', 'Students are called “Anda”, each idea uses the course term, short sentences, no dashes.',
+    languageChecks(rows(subs, (s) => s.subtitle!), { lang: 'id', terms, short: true })));
+  return out;
+}
+
+/** The cues of one slide (its sentence pairs timed from its audio); the old character-share cues for slides made before brief 03. */
+export function slideCues(s: Slide, start: number): Cue[] {
+  if (s.lines?.length && s.times?.length === s.lines.length) return buildCues(s.lines, s.times, start);
+  return cues(s.subtitle ?? s.narration, start + 0.1, Math.max(0.5, (s.audioSec || estSec(s)) - 0.1)).map((c) => ({ ...c, sentence: 0 }));
+}
+
+const row = (id: string, name: string, what: string, level: 'check' | 'fix', bad: string[], ok: string, keys: string[] = []): Check =>
+  ({ id, name, what, ok: !bad.length, level: bad.length ? level : 'ok', detail: bad.length ? bad.slice(0, 5).join('. ') + (bad.length > 5 ? `. And ${bad.length - 5} more` : '') : ok, itemKeys: keys });
+
+/** Brief 03 checks: easy English, a first slide with a purpose, no repeat of the reading, subtitle cues and numbers, clean sound. */
+function videoRows(doc: CourseDoc, v: VideoDoc): Check[] {
+  const out: Check[] = []; const said = v.slides.filter((s) => s.narration?.trim());
+  if (said.length) {
+    const termsEn = (doc.terms ?? []).map((t) => t.en ?? t.term).filter(Boolean) as string[];
+    const r = narrationLevel(said.map((s) => ({ id: `Slide ${s.n}`, text: s.narration })), { terms: termsEn, common: commonWords() });
+    out.push(row('narration_level', 'Narration is easy English', 'Sentences average 16 words or fewer and none has more than 25, no hard word the table replaces, no idiom, and at most 3% of the words outside the common-word lists and the course terms.', 'check',
+      [...r.problems, ...(r.vocabulary === 'no-list' ? [] : [])], r.vocabulary === 'no-list'
+        ? `Average ${r.avg.toFixed(1)} words per sentence, longest ${r.longest}. The vocabulary share was not checked: the common-word lists are not installed yet.`
+        : `Average ${r.avg.toFixed(1)} words per sentence, ${(r.unknownShare * 100).toFixed(1)}% of the words outside the lists.`));
+    const first = said[0];
+    out.push(row('video_purpose', 'The video says what you will see', 'The first slide tells the student what they will see and why.', 'check', first.kind === 'title' && !hasPurposeSentence(first.narration) ? ['The first slide does not say what the student will see (“In this video you will see how …”)'] : [], 'The first slide states its purpose', [String(first.n)]));
+  }
+  const f = findItem(doc, v.itemKey);
+  const readKey = f?.week.items.find((i) => i.type === 'reading_material')?.key; const reading = readKey ? doc.content[v.week]?.items[readKey]?.markdown ?? '' : '';
+  const subs = v.slides.map((s) => s.subtitle ?? '').filter(Boolean);
+  if (reading && subs.length && doc.profile.subtitleLanguage === 'id-ID') {
+    const o = overlapShare(subs, splitForPolish(reading).body);
+    const sc = sameCase(`${subs.join(' ')} ${v.slides.map((x) => x.narration ?? '').join(' ')}`, splitForPolish(reading).body);
+    out.push(row('same_case', 'The video has its own case', 'The video does not tell the reading’s example again: not two of its distinctive numbers, and not one of its numbers with one of its names.', 'check', sc.same ? [`The video uses the reading’s ${[sc.names.length ? `names (${sc.names.join(', ')})` : '', `numbers (${sc.numbers.slice(0, 5).map(showNumber).join(', ')})`].filter(Boolean).join(' and ')}: give it its own case, with another kind of business, other names and other numbers`] : [], 'The video’s example is its own'));
+    out.push(row('overlap', 'The video does not repeat the reading', 'At most 10% of the subtitles’ five-word runs are also in the reading.', 'check', o.share > 0.1 ? [`${Math.round(o.share * 100)}% repeats the reading: “${o.parts[0]}”`] : [], `${Math.round(o.share * 100)}% of the subtitles repeat the reading`));
+  }
+  const paired = v.slides.some((s) => s.lines?.length);
+  if (paired && doc.profile.subtitleLanguage === 'id-ID') {
+    const miss = said.filter((s) => !s.lines?.length || s.lines.some((l) => !l.id.trim())).map((s) => s.n);
+    out.push(row('sub_pairs', 'Every sentence has its subtitle', 'Each English sentence has an Indonesian line.', 'fix', miss.length ? [`Slide${miss.length > 1 ? 's' : ''} ${miss.join(', ')} ${miss.length > 1 ? 'have' : 'has'} sentences without a subtitle`] : [], 'Every sentence has its pair'));
+    const all = v.slides.map((s) => s.subtitle ?? '').filter(Boolean);
+    const mix = mixedNumbers(all);
+    out.push(row('sub_numbers', 'Numbers are written one way', 'Indonesian form: 0,4 and 35% and Rp12,5 juta, the same in every subtitle.', 'check', mix.length ? [`Written the English way or mixed: ${mix.slice(0, 5).join(', ')}`] : [], 'One number format'));
+    const timed = v.slides.every((s) => !s.lines?.length || s.times?.length === s.lines.length);
+    if (timed) {
+      let t = 0; const cs: Cue[] = [];
+      for (const s of v.slides) { cs.push(...slideCues(s, t)); t += slideDur(s); }
+      const probs = cueProblems(cs);
+      for (const [id, name, what, level] of [
+        ['sub_overlap', 'Subtitles never overlap', 'No subtitle starts before the previous one ends.', 'fix'],
+        ['sub_duration', 'Subtitles stay long enough', 'Each subtitle shows 1.2 to 7 seconds.', 'check'],
+        ['sub_speed', 'Subtitles can be read in time', 'At most 17 characters per second.', 'check'],
+        ['sub_lines', 'Subtitles fit two lines', 'At most 2 lines of 42 characters.', 'check'],
+      ] as const) out.push(row(id, name, what, level, probs.filter((p) => p.id === id).map((p) => p.note), 'All subtitles fit'));
+      const share = v.slides.filter((s) => s.timing === 'share').map((s) => s.n);
+      out.push(row('sub_timing', 'Subtitles are timed from the audio', 'Sentence times come from the pauses found in the voice, not from guessing by length.', 'check', share.length ? [`Slide${share.length > 1 ? 's' : ''} ${share.join(', ')} timed by length only (no pause found); listen to ${share.length > 1 ? 'them' : 'it'}`] : [], `Timed from the pauses in the audio (${v.slides.filter((s) => s.timing === 'silence').length} of ${v.slides.length} slides)`));
+    }
+  }
+  const style = styleOf(doc, v); const pres = style.presenter === 'none' ? null : PRESENTERS[style.presenter];
+  if (pres && v.slides.length) {
+    const gaps = presenterGaps(v.slides, pres.poses.map((x) => x.id), style.presenter);
+    out.push(row('presenter_track', 'The presenter stays on screen', 'Every slide that shows the presenter has a place and a pose that exists, so the presenter does not disappear (PT-0040).', 'fix', gaps.map((g) => `Slide ${g.n}: ${g.why}`), 'Every planned slide has its presenter', gaps.map((g) => String(g.n))));
+  }
+  const sound = v.slides.filter((s) => s.sound && s.audioSec);
+  if (sound.length) out.push(row('audio_clean', 'The voice sounds clean', 'No pause over 1.5 seconds inside speech, no lone short sound, no peak above −1 dBFS.', 'check', audioProblems(sound.map((s) => ({ n: s.n, dur: s.audioSec!, silences: s.sound!.silences, tp: s.sound!.tp }))), 'Nothing to listen for'));
+  return out;
 }
 
 /** Every number written in the week's sources, normalised (1.500.000 / 1,500,000 → 1500000; 8,5 → 8.5). */
@@ -392,7 +511,8 @@ Name the source naturally once in the first beat's narration as ${spoken} (for e
     : `There is no real case in the lecturer's references for this. Build a short practice situation from the reading below: introduce it with "Imagine…" in the first narration (for example "Imagine you run a small bakery…"), give the people and the business everyday Indonesian names, and use only numbers from the reading. Never call it fictional, made-up or hypothetical. In "ledger" rows put "where": "this week's reading".`;
   const scene = look === 'scene';
   const j = await llmJson<{ caseTitle: string; beats: any[] }>(doc, {
-    system: system(doc, 'the worked-example director (Sinema)'),
+    system: `${system(doc, 'the worked-example director (Sinema)', 'en')}
+${SPEECH_EN}`,
     prompt: `Design a worked example for the lecture video "${v.title}" (week ${v.week}): 4 to 6 full-screen beats that let students SEE one concrete case happen (people, places and things in action), not only read numbers.
 What the video teaches: ${f?.item.description ?? v.title}
 ${focus ? `The lecturer asks: ${focus}\n` : ''}${caseBlock}
@@ -592,36 +712,81 @@ export async function makeVisuals(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
 export async function makeVoice(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   const style = styleOf(doc, v); const spec = voiceSpec(style.voice);
   const dir = dirOf(doc, v); mkdirSync(dir, { recursive: true });
-  const todo = v.slides.filter((s) => !s.audioUrl || s.voiceId !== spec.id || !existsSync(join(dir, `voice_${nn(s.n)}.mp3`)));
+  const respell = doc.pronunciation ?? {};
+  // a slide is spoken again only when its audio is missing, its voice changed or its spoken text changed (old slides without `spoken` keep their audio)
+  const todo = v.slides.filter((s) => !s.audioUrl || s.voiceId !== spec.id || !existsSync(join(dir, `voice_${nn(s.n)}.mp3`)) || (s.spoken !== undefined && s.spoken !== speakable(s.narration, respell)));
   let n = 0;
   await limit(todo, 3, async (s) => {
-    s.audioSec = await speech(doc, s.narration, join(dir, `voice_${nn(s.n)}.mp3`), spec);
-    s.voiceId = spec.id;
+    // the whole slide in one call: a sentence is never split across calls (it broke the intonation, PT-0041)
+    const spoken = speakable(s.narration, respell);
+    s.audioSec = await speech(doc, spoken, join(dir, `voice_${nn(s.n)}.mp3`), spec);
+    s.spoken = spoken; s.voiceId = spec.id;
     s.audioUrl = `${fileUrl(doc.id, `videos/${v.id}/voice_${nn(s.n)}.mp3`)}?t=${Date.now()}`;
     n += 1; ctl.note(`Recording the voice (${n} of ${todo.length})`);
   });
-  const subs = v.slides.filter((s) => !s.subtitle);
-  if (!subs.length) return;
-  if (doc.profile.subtitleLanguage === 'id-ID') {
-    ctl.note('Translating the subtitles');
-    const j = await llmJson<{ subtitles: string[] }>(doc, {
-      system: system(doc, 'the subtitle translator'),
-      prompt: `Translate each narration into natural Bahasa Indonesia subtitles. Keep the full meaning (no summarising). Keep business terms like "cash flow" in English.
-Return JSON: {"subtitles": ["...", "..."]} with exactly ${subs.length} entries in order.
+  await pairSubtitles(doc, v, ctl);
+  await timeSentences(v, dir, ctl);
+  v.checks = storyboardChecks(doc, v);
+}
 
-${subs.map((s, i) => `${i + 1}. ${s.narration}`).join('\n')}`,
-      maxTokens: 4000, temperature: 0.2,
-    }, (x) => (!Array.isArray(x?.subtitles) || x.subtitles.length !== subs.length ? `need exactly ${subs.length} subtitles` : null));
-    subs.forEach((s, i) => { s.subtitle = j.subtitles[i]; });
-  } else subs.forEach((s) => { s.subtitle = s.narration; });
+/** Every slide gets its sentence pairs (English + Indonesian); a slide whose pairs no longer match its narration is translated again, sentence by sentence. */
+async function pairSubtitles(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
+  const id = doc.profile.subtitleLanguage === 'id-ID';
+  const norm = (t: string) => t.replace(/\s+/g, ' ').trim();
+  const same = (s: Slide) => !!s.lines?.length && norm(s.lines.map((l) => l.en).join(' ')) === norm(s.narration);
+  const stale = v.slides.filter((s) => s.narration.trim() && (!same(s) || s.lines!.some((l) => !l.id?.trim())));
+  const todo = stale.map((s) => ({ s, en: same(s) ? s.lines!.map((l) => l.en) : sentencesOf(s.narration) }));
+  if (todo.length) {
+    const flat = todo.flatMap((t) => t.en);
+    let out: string[] = flat;
+    if (id) { ctl.note('Translating the subtitles'); out = (await translateSubtitles(doc, v.week, flat)).map(normalizeNumbers); }
+    let at = 0;
+    for (const t of todo) { t.s.lines = t.en.map((en, k) => ({ en, id: out[at + k] })); at += t.en.length; }
+  }
+  for (const s of v.slides) if (s.lines?.length) s.subtitle = s.lines.map((l) => normalizeNumbers(l.id)).join(' ');
+}
+
+/** Silences of a voice file and its true peak, read from ffmpeg's own reports. */
+async function analyseVoice(file: string, dur: number) {
+  const r = await run(ffmpegPath!, ['-hide_banner', '-nostats', '-i', file, '-af', 'silencedetect=n=-35dB:d=0.18,loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json', '-f', 'null', '-'], { maxBuffer: 1 << 24 }).catch((e) => e);
+  const log = `${r.stderr ?? ''}\n${r.stdout ?? ''}`;
+  return { silences: parseSilences(log, dur), tp: parseLoudnorm(log)?.tp };
+}
+
+/** When each sentence is spoken: the silences found in the real audio, else the share of characters (flagged). */
+async function timeSentences(v: VideoDoc, dir: string, ctl: JobCtl) {
+  if (!ffmpegPath) return;
+  ctl.note('Timing the subtitles from the audio');
+  await limit(v.slides.filter((s) => s.lines?.length), 3, async (s) => {
+    const file = join(dir, `voice_${nn(s.n)}.mp3`); if (!existsSync(file)) return;
+    const dur = s.audioSec || (await probeDuration(file));
+    const a = await analyseVoice(file, dur);
+    const t = sentenceTimes(s.lines!.map((l) => l.en), dur, a.silences);
+    s.times = t.times; s.timing = t.method; s.sound = a;
+  });
+}
+
+/** The subtitle prompt: Bahasa Indonesia, the course term list, "Anda" (brief 01; a pure function so it can be tested). */
+export function subtitlePrompt(doc: CourseDoc, week: number, narrations: string[]) {
+  const terms = subtitleTerms(doc.terms ?? [], narrations);
+  return `${SUBTITLES_ID}
+${terms ? `${terms}\n${SUBTITLE_TERMS_RULE.listed}` : SUBTITLE_TERMS_RULE.none}
+Return JSON: {"subtitles": ["...", "..."]} with exactly ${narrations.length} entries in order.
+
+${narrations.map((t, i) => `${i + 1}. ${t}`).join('\n')}`;
+}
+
+/** Translate narrations into Indonesian subtitles (one text call). */
+export async function translateSubtitles(doc: CourseDoc, week: number, narrations: string[]) {
+  const j = await llmJson<{ subtitles: string[] }>(doc, {
+    system: system(doc, 'the subtitle translator'),
+    prompt: subtitlePrompt(doc, week, narrations),
+    maxTokens: 4000, temperature: 0.2,
+  }, (x) => (!Array.isArray(x?.subtitles) || x.subtitles.length !== narrations.length ? `need exactly ${narrations.length} subtitles` : null));
+  return j.subtitles.map((t) => String(t ?? '').trim());
 }
 
 /* -------------------------------- subtitles -------------------------------- */
-
-const ts = (t: number, sep: '.' | ',') => {
-  const h = Math.floor(t / 3600); const m = Math.floor((t % 3600) / 60); const s = t % 60;
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${s.toFixed(3).padStart(6, '0').replace('.', sep)}`;
-};
 const assTs = (t: number) => { const h = Math.floor(t / 3600); const m = Math.floor((t % 3600) / 60); const s = t % 60; return `${h}:${String(m).padStart(2, '0')}:${s.toFixed(2).padStart(5, '0')}`; };
 
 export function cues(text: string, start: number, dur: number) {
@@ -635,6 +800,12 @@ export function cues(text: string, start: number, dur: number) {
   let t = start;
   return parts.map((p) => { const d = (p.length / total) * dur; const c = { a: t, b: t + d, text: p }; t += d; return c; });
 }
+/** English terms kept in the Indonesian subtitle are shown in italics, as Netflix does for foreign words. */
+function italicTerms(line: string, terms: string[]) {
+  let t = line;
+  for (const w of terms) if (w.trim()) t = t.replace(new RegExp(`(?<![\\p{L}\\p{N}])(${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})(?![\\p{L}\\p{N}])`, 'giu'), '{\\i1}$1{\\i0}');
+  return t;
+}
 /** Two balanced lines for long cues. */
 function wrap2(text: string, max = 46) {
   if (text.length <= max) return [text];
@@ -647,13 +818,13 @@ export const SUB_SIZE = { s: 28, m: 32, l: 40 } as const;
  * Subtitles as ASS: text centred at (960, y). For the boxed styles one translucent vector panel
  * is drawn behind all lines of a cue (Module 10 combiner style), instead of one box per line.
  */
-function assFile(all: { a: number; b: number; text: string }[], st: SubtitleStyle) {
+function assFile(all: { a: number; b: number; text: string }[], st: SubtitleStyle, italic: string[] = []) {
   const size = SUB_SIZE[st.size];
   const text = st.box === 'light' ? '&H00592312' : '&H00FFFFFF';
   const style = st.box === 'none' ? `${text},&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1` : `${text},&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,0,0`;
   const panel = st.box === 'dark' ? '\\1c&H000000&\\1a&H4D&' : '\\1c&HFFFFFF&\\1a&H1A&';
   const lines = all.flatMap((c) => {
-    const l = wrap2(c.text.replace(/[{}]/g, ''));
+    const clean = c.text.replace(/[{}]/g, ''); const l = breakLines(clean) ?? wrap2(clean);
     const y = l.length > 1 ? (st.y >= 540 ? st.y - Math.round(size * 0.62) : st.y + Math.round(size * 0.62)) : st.y;
     const out: string[] = [];
     if (st.box !== 'none') {
@@ -661,7 +832,7 @@ function assFile(all: { a: number; b: number; text: string }[], st: SubtitleStyl
       const h = Math.round(l.length * size * 1.28 + 22);
       out.push(`Dialogue: 0,${assTs(c.a)},${assTs(c.b)},Sub,,0,0,0,,{\\an7\\pos(${960 - Math.round(w / 2)},${y - Math.round(h / 2)})\\p1\\bord0\\shad0${panel}}m 0 0 l ${w} 0 ${w} ${h} 0 ${h}{\\p0}`);
     }
-    out.push(`Dialogue: 1,${assTs(c.a)},${assTs(c.b)},Sub,,0,0,0,,{\\an5\\pos(960,${y})}${l.join('\\N')}`);
+    out.push(`Dialogue: 1,${assTs(c.a)},${assTs(c.b)},Sub,,0,0,0,,{\\an5\\pos(960,${y})}${l.map((x) => italicTerms(x, italic)).join('\\N')}`);
     return out;
   });
   return `[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Sub,Segoe UI,${size},${style},5,60,60,0,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${lines.join('\n')}\n`;
@@ -766,21 +937,37 @@ export async function assemble(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   ctl.note('Joining the voice');
   const aIn = tl.flatMap(({ s }) => ['-i', join(dir, `voice_${nn(s.n)}.mp3`)]);
   const aF = tl.map(({ dur }, i) => `[${i}:a]aresample=44100,aformat=channel_layouts=mono,apad,atrim=0:${dur.toFixed(3)},asetpts=PTS-STARTPTS[a${i}]`).join(';');
-  await ff([...aIn, '-filter_complex', `${aF};${tl.map((_, i) => `[a${i}]`).join('')}concat=n=${tl.length}:v=0:a=1[a]`, '-map', '[a]', '-c:a', 'pcm_s16le', 'narration.wav'], tmp);
+  await ff([...aIn, '-filter_complex', `${aF};${tl.map((_, i) => `[a${i}]`).join('')}concat=n=${tl.length}:v=0:a=1[a]`, '-map', '[a]', '-c:a', 'pcm_s16le', 'narration_raw.wav'], tmp);
+  // loudness to -16 LUFS (two passes: measure, then a linear gain), peak at most -1.5 dBFS (brief 03 §3.5)
+  const probe = await run(ffmpegPath!, ['-hide_banner', '-nostats', '-i', join(tmp, 'narration_raw.wav'), '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json', '-f', 'null', '-'], { maxBuffer: 1 << 24 }).catch((e) => e);
+  const m1 = parseLoudnorm(`${probe.stderr ?? ''}`);
+  await ff(['-i', 'narration_raw.wav', ...(m1 ? ['-af', loudnormFilter(m1)] : []), '-ar', '48000', '-c:a', 'pcm_s16le', 'narration.wav'], tmp);
+  const after = await run(ffmpegPath!, ['-hide_banner', '-nostats', '-i', join(tmp, 'narration.wav'), '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json', '-f', 'null', '-'], { maxBuffer: 1 << 24 }).catch((e) => e);
+  const m2 = parseLoudnorm(`${after.stderr ?? ''}`);
 
   // 4. subtitles (always as files; burned in when chosen)
-  const all = tl.flatMap(({ s, start }) => cues(s.subtitle ?? s.narration, start + 0.1, Math.max(0.5, (s.audioSec || estSec(s)) - 0.1)));
-  writeFileSync(join(dir, `${v.id}.vtt`), `WEBVTT\n\n${all.map((c, i) => `${i + 1}\n${ts(c.a, '.')} --> ${ts(c.b, '.')}\n${c.text}`).join('\n\n')}\n`);
-  writeFileSync(join(dir, `${v.id}.srt`), `${all.map((c, i) => `${i + 1}\n${ts(c.a, ',')} --> ${ts(c.b, ',')}\n${c.text}`).join('\n\n')}\n`);
-  writeFileSync(join(tmp, 'subs.ass'), assFile(all, style.subtitles));
+  const all = tl.flatMap(({ s, start }) => slideCues(s, start));
+  writeFileSync(join(dir, `${v.id}.vtt`), vttOf(all));
+  writeFileSync(join(dir, `${v.id}.srt`), srtOf(all));
+  writeFileSync(join(tmp, 'subs.ass'), assFile(all, style.subtitles, (doc.terms ?? []).filter((t) => t.keepEnglish).map((t) => t.term)));
 
-  // 5. master pass: presenter loops, logos, subtitles, outro
+  // 4b. lip-synced presenter clips (paid, LatentSync), when switched on
+  const lips = await makeLipSync(doc, v, style, tl, dir, tmp, ctl);
+
+  // 5. master pass: presenter (lip-synced clips or loops), logos, subtitles, outro
   ctl.note('Adding the presenter, logos and subtitles');
   const inputs: string[] = ['-i', 'base.mp4', '-i', 'narration.wav'];
   const fl: string[] = []; let prev = '0:v'; let idx = 2;
   if (style.presenter !== 'none') {
+    for (const seg of tl) {
+      const a = seg.s.avatar; const clip = lips.get(seg.s.n); if (!a || a.side === 'none' || !clip) continue;
+      const { presenter } = await ensurePose(style.presenter, a.pose);
+      inputs.push('-i', clip);
+      const out = lipSyncOverlay({ idx, prev, key: keyFilter(presenter), frame: FRAMES[a.frame].filter, pos: FRAMES[a.frame][a.side as 'left' | 'right'], start: seg.start, dur: seg.dur, tag: `ls${seg.s.n}` });
+      fl.push(...out.lines); prev = out.prev; idx += 1;
+    }
     const groups = new Map<string, typeof tl>();
-    for (const seg of tl) { const a = seg.s.avatar; if (!a || a.side === 'none') continue; const k = `${a.pose}|${a.frame}`; groups.set(k, [...(groups.get(k) ?? []), seg]); }
+    for (const seg of tl) { const a = seg.s.avatar; if (!a || a.side === 'none' || lips.has(seg.s.n)) continue; const k = `${a.pose}|${a.frame}`; groups.set(k, [...(groups.get(k) ?? []), seg]); }
     let g = 0;
     for (const [k, segs] of groups) {
       const [pose, frame] = k.split('|') as [string, 'waist' | 'bust'];
@@ -822,13 +1009,52 @@ export async function assemble(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   } else fl.push('[lv]null[v];[la]anull[a]');
   writeFileSync(join(tmp, 'filter.txt'), fl.join(';\n'));
   await ff([...inputs, '-filter_complex_script', 'filter.txt', '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'medium', '-crf', '19', '-pix_fmt', 'yuv420p', '-r', String(FPS),
-    '-c:a', 'aac', '-b:a', '160k', '-ar', '48000', '-movflags', '+faststart', join(dir, `${v.id}.mp4`)], tmp);
+    '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', join(dir, `${v.id}.mp4`)], tmp);
 
   for (const { s } of tl) rmSync(join(tmp, `seg_${nn(s.n)}.mp4`), { force: true });
   v.durationSec = Math.round((total + outro) * 10) / 10;
   v.videoUrl = `${fileUrl(doc.id, `videos/${v.id}/${v.id}.mp4`)}?t=${Date.now()}`;
   v.vttUrl = `${fileUrl(doc.id, `videos/${v.id}/${v.id}.vtt`)}?t=${Date.now()}`;
-  v.built = { mode: style.mode, voiceId: voiceSpec(style.voice).id, presenter: style.presenter, at: new Date().toISOString() };
+  v.built = { mode: style.mode, voiceId: voiceSpec(style.voice).id, presenter: style.presenter, lipSync: lips.size ? (SETTINGS.lipSyncTest ? 'test' : 'latentsync') : 'off', ...(m2 ? { audio: { lufs: m2.i, tp: m2.tp } } : {}), at: new Date().toISOString() };
+}
+
+/* ------------------------------ lip-sync ------------------------------ */
+
+const lipFile = (dir: string, s: Slide) => join(dir, `lipsync_${nn(s.n)}.mp4`);
+
+/**
+ * Lip-synced presenter clips, when switched on (LIPSYNC_ENGINE=latentsync and the video's "Lips follow the voice").
+ * For every slide that shows the presenter: the slide's pose loop and its voice with 1.5 s of silence after it
+ * (LatentSync cuts the last syllable without it, guide 03_5) go to fal-ai/latentsync; the clip is kept as
+ * lipsync_NN.mp4 and made again only when the pose or the audio changes. Paid: one call per clip, two at a time.
+ * RACIKILMU_LIPSYNC_TEST=1 makes a free stand-in on this computer instead (the loop cut to the speech; lips do not move).
+ * A failed clip stops the build with the reason (no silent switch back to the plain loop).
+ */
+async function makeLipSync(doc: CourseDoc, v: VideoDoc, style: VideoStyle, tl: { s: Slide }[], dir: string, tmp: string, ctl: JobCtl) {
+  const out = new Map<number, string>();
+  if (!lipSyncOn(style, SETTINGS.lipSyncEngine)) return out;
+  const mode = SETTINGS.lipSyncTest ? 'test' as const : 'latentsync' as const;
+  const shown = tl.map(({ s }) => s).filter((s) => s.avatar && s.avatar.side !== 'none');
+  const keyOf = (s: Slide) => sha256(`${mode}|${lipSyncPose(style, s)}|${LIPSYNC_TAIL}|${sha256(readFileSync(join(dir, `voice_${nn(s.n)}.mp3`)))}`).slice(0, 16);
+  const todo = shown.filter((s) => !(s.lipSync?.mode === mode && s.lipSync.key === keyOf(s) && existsSync(lipFile(dir, s))));
+  let n = 0;
+  if (todo.length) ctl.note(mode === 'test' ? `Lip-sync test mode: making ${todo.length} stand-in clips on this computer` : `Moving the presenter's lips with the voice (0 of ${todo.length})`);
+  await limit(todo, 2, async (s) => {
+    const { loop } = await ensurePose(style.presenter as Exclude<VideoStyle['presenter'], 'none'>, s.avatar!.pose);
+    const wav = `lipsync_in_${nn(s.n)}.wav`;
+    await ff(['-i', join(dir, `voice_${nn(s.n)}.mp3`), '-af', `apad=pad_dur=${LIPSYNC_TAIL}`, '-ar', '44100', '-ac', '1', wav], tmp);
+    const file = lipFile(dir, s);
+    if (mode === 'test') {
+      await ff(['-stream_loop', '-1', '-i', loop, '-i', wav, '-map', '0:v', '-map', '1:a', '-shortest', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', file], tmp);
+    } else {
+      try { await lipSync(doc, loop, join(tmp, wav), file); } catch (e) { throw new Error(`Lip-sync failed on slide ${s.n}: ${(e as Error).message}. Switch off "Lips follow the voice" for this video to build it without lip-sync.`); }
+    }
+    rmSync(join(tmp, wav), { force: true });
+    s.lipSync = { key: keyOf(s), pose: lipSyncPose(style, s), audio: s.audioUrl ?? '', mode, at: new Date().toISOString() };
+    n += 1; if (mode === 'latentsync') ctl.note(`Moving the presenter's lips with the voice (${n} of ${todo.length})`);
+  });
+  for (const s of shown) out.set(s.n, lipFile(dir, s));
+  return out;
 }
 
 async function limit<T>(xs: T[], n: number, fn: (x: T) => Promise<void>) {

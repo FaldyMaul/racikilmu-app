@@ -341,6 +341,7 @@
 .doc p { margin: 0 0 0.75rem; }
 .doc ul, .doc ol { margin: 0 0 0.75rem; padding-left: 1.375rem; }
 .doc li { margin-bottom: 0.25rem; }
+.doc img { display: block; max-width: min(100%, 720px); height: auto; margin: 0.75rem 0 0.25rem; }
 .doc blockquote { margin: 0.75rem 0; padding: 0.625rem 1rem; border-radius: 0.75rem; background: var(--sand-100); color: var(--c-text); }
 .doc table { width: 100%; border-collapse: collapse; margin: 0.75rem 0 1rem; font-size: var(--t-caption); }
 .doc th, .doc td { padding: 0.5rem 0.625rem; border: 1px solid var(--c-line); text-align: start; vertical-align: top; }
@@ -610,3 +611,8 @@ tr[data-gap] td { background: var(--c-warning-soft); }
   .ov-hero { grid-template-columns: minmax(0, 1fr); }
   .video-card { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* brief 03: the sentence pairs of a slide (English, Indonesian, start time) */
+.pairs{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px}
+.pairs td{padding:4px 6px;vertical-align:top;border-top:1px solid var(--line, #e3e6ea)}
+.pairs td.num{white-space:nowrap;color:var(--muted, #6b7280);font-variant-numeric:tabular-nums}

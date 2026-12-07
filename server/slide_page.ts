@@ -8,7 +8,7 @@
  * (evidence card, trap, metric race, 3D world, formula, transfer table).
  */
 import type { CourseDoc, FrameworkDoc, Slide, SlideItem, SubtitleStyle, Theme, VideoDoc } from '../shared/course.ts';
-import { contentBox, cueTimes, defaultLayout, itemsOf } from '../shared/video.ts';
+import { contentBox, cueTimes, cueTimesBySentence, defaultLayout, itemsOf } from '../shared/video.ts';
 import { DEFAULT_THEME, palette, SYSTEMS } from '../shared/themes.ts';
 import { iconSvg } from './slides_html.ts';
 import { RUNTIME, WORLD_HELPERS, blocksScript, diagramHtml, lookCss, svgBars, svgLine, whiteboardDefs } from './slide_looks.ts';
@@ -62,7 +62,7 @@ export function slidePage(p: PageInput): string {
   const W0 = 1150; const scale = Math.min(1, box.w / W0) * (box.h < 760 ? 0.92 : 1);
   const series = s.chart?.series ?? [];
   /** Reveal times: when the narration mentions each part (labels given), else evenly spread. */
-  const n = (k: number, labels?: string[]) => (labels && labels.length === k ? cueTimes(labels, s.narration, dur) : revealTimes(k, dur));
+  const n = (k: number, labels?: string[]) => (labels && labels.length === k ? cueTimesBySentence(labels, s.lines, s.times, dur, s.narration) : revealTimes(k, dur));
   // comparisons and 3D charts inside a "Living 3D scene" example use the 3D-world look of this page
   const look = s.block === 'case' ? (s.caseLook === 'scene' ? 'world3d' : s.caseLook ?? 'motion') : undefined;
   const stageW = box.w / scale; const stageH = box.h / scale;
@@ -237,7 +237,7 @@ window.setTime=function(t){
   for(const e of draws){const p=clamp((t-+e.dataset.at)/0.6);e.style.strokeDashoffset=String(1-(MOTION==='still'?(p>0?1:0):ease(p)));}
   for(const e of strikes){const p=clamp((t-+e.dataset.at)/0.6);e.style.setProperty('--s',String(ease(p)));}
   let cur=-1;for(const e of hls){if(t>=+e.dataset.at)cur=+e.dataset.i;}
-  for(const e of hls){const on=+e.dataset.i===cur&&hls.length>1&&window.__ring!==false;const p=on?clamp((t-+e.dataset.at)/0.35):0;e.style.setProperty('--ring',String(p));}
+  for(const e of hls){const on=+e.dataset.i===cur&&hls.length>1&&window.__ring!==false;const p=on?clamp((t-+e.dataset.at)/0.35):0;e.style.setProperty('--ring',String(p));e.style.setProperty('--dim',String(window.__ring!==false&&hls.length>1&&cur>=0&&+e.dataset.i<cur?clamp((t-+hls[cur].dataset.at)/0.35):0));}
   if(window.__world)window.__world(t);
 };
 ${world}
@@ -379,7 +379,7 @@ ${sys === 'editorial' ? `body::before{content:'';position:absolute;left:${box.x}
 .bar{display:block;width:180px;height:9px;border-radius:9px;background:var(--accent);margin-top:18px}
 .body{flex:1;display:flex;flex-direction:column;justify-content:center;padding:10px 0 30px;position:relative;min-height:0}
 .foot{position:absolute;left:${box.x}px;right:${1920 - box.x - box.w}px;display:flex;justify-content:space-between;font-size:20px;font-weight:600;color:${dark ? '#7f8db0' : '#8597ab'};letter-spacing:.02em}
-.hl{position:relative}
+.hl{position:relative;filter:opacity(calc(1 - var(--dim,0) * .3))}
 .hl::after{content:'';position:absolute;inset:-12px;border:4px solid var(--accent);border-radius:calc(var(--r) + 6px);background:${dark ? 'rgba(255,255,255,.03)' : 'rgba(246,141,85,.05)'};opacity:var(--ring,0);pointer-events:none;box-shadow:${dark ? `0 0 40px ${pal.accent}66` : 'none'}}
 .src,.cite{margin-top:20px;font-size:22px;color:${dark ? '#8d9bbb' : '#6b7a90'}}
 .cite{font-style:italic}
