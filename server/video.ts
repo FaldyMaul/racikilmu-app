@@ -2,8 +2,8 @@
  * Step 6: short lecture videos, built like the Module 10/11 videos:
  *   storyboard (LLM) → lecturer check → visuals (AI images or designed HTML/CSS pages)
  *   → voice per slide (MiniMax, chosen voice) + Indonesian subtitles (LLM)
- *   → master render with ffmpeg: presenter loop (keyed green screen, no lip-sync),
- *     logos, burned subtitles, closing outro.
+ *   → master render with ffmpeg: presenter (keyed green screen; with lip-sync on, a LatentSync clip per presenter
+ *     slide), logos, burned subtitles, closing outro.
  */
 import { caseNames, caseNumbers, sameCase } from '../shared/narration.ts';
 import { keepVideos } from '../shared/outline.ts';
@@ -14,11 +14,13 @@ import { promisify } from 'node:util';
 import ffmpegStatic from 'ffmpeg-static';
 import type { AvatarSide, Check, CourseDoc, Slide, SlideLayout, SubtitleStyle, VideoDoc, VideoStep, VideoStyle } from '../shared/course.ts';
 import { image, lipSync, llmJson, speech } from './fal.ts';
+import { sharpLoop } from './upscale.ts';
 import { filesDir, fileUrl } from './store.ts';
 import { findItem, system, termsFor, weekSection } from './pipeline.ts';
 import { splitForPolish } from '../shared/style.ts';
 import { NARRATION_EN, hasPurposeSentence, narrationLevel, overlapShare, sentencesOf, speakable, watchQuestions } from '../shared/narration.ts';
-import { breakLines, buildCues, cueProblems, mixedNumbers, normalizeNumbers, sentenceTimes, srtOf, vttOf, type Cue } from '../shared/subtitles.ts';
+import { breakLines, buildCues, cueProblems, mixedNumbers, normalizeNumbers, sentenceTimes, splitLong, wordSentenceTimes, srtOf, vttOf, type Cue } from '../shared/subtitles.ts';
+import { findWhisper, heardWords } from './whisper.ts';
 import { audioProblems, loudnormFilter, parseLoudnorm, parseSilences } from '../shared/audio.ts';
 import { SPEECH_EN, SUBTITLES_ID, SUBTITLE_TERMS_RULE, languageChecks, styleSummary, subtitleTerms } from '../shared/style.ts';
 import { CASE_LAYOUTS, LAYOUT_GROUPS, PALETTES, SYSTEMS } from '../shared/themes.ts';
@@ -31,7 +33,7 @@ import type { JobCtl } from './store.ts';
 import { FRAMES, LIB_DIR, PRESENTERS, builtInAssets, ensurePose, keyFilter, outroFile, voiceSpec } from './library.ts';
 import { commonWords } from './wordlists.ts';
 import { Capture, ICONS, captureSlide, ensureFonts, ensureVendor, needsWebgl, slidePage, treeRssMb } from './slides_html.ts';
-import { LIPSYNC_TAIL, WPM, calmPoses, defaultLayout, presenterGaps, estSec, lipSyncOn, lipSyncOverlay, lipSyncPose, pictureBox, recommendedStyle, slideDur } from '../shared/video.ts';
+import { LEAD, LIPSYNC_TAIL, OLD_SUB_BOTTOMS, SUB_PRESETS, SUB_SIZE, WPM, clearOfLogos, subtitleCentre, calmPoses, defaultLayout, presenterGaps, estSec, lipSyncOn, lipSyncOverlay, lipSyncPose, mirrorPresenter, pictureBox, recommendedStyle, slideDur } from '../shared/video.ts';
 import { parseAmount } from '../shared/numbers.ts';
 export { parseAmount };
 export { recommendedStyle };
@@ -89,6 +91,11 @@ export function invalidateRender(v: VideoDoc) {
 
 /** Bring older videos up to date when a course is opened (cheap; no AI calls). */
 export function prepareVideoDocs(doc: CourseDoc) {
+  for (const st of [doc.videoStyle, ...doc.videos.map((v) => v.style)]) {
+    if (!st?.subtitles || !OLD_SUB_BOTTOMS.includes(st.subtitles.y)) continue;
+    if (st.subtitles.y === 995 && st.subtitles.size === 'm') st.subtitles.size = 'l'; // the first default had both
+    st.subtitles.y = SUB_PRESETS.bottom;
+  }
   for (const v of doc.videos) {
     if (!v.slides.length) continue;
     for (const s of v.slides) if (s.audioUrl && !s.voiceId) s.voiceId = doc.profile.voiceId;
@@ -195,7 +202,7 @@ ${termsFor(doc, v.week, 'en')}
 ${SUBTITLES_ID}
 ${readingBlock(doc, f.week, v.week, f.item.concepts)}
 Make 7 to 9 slides. First slide kind "title", last slide kind "summary" with the key takeaways and what to do next. Others "concept" or "case".
-Each slide: "kind", "title" (max 7 words), "bullets" (0-3 bullets, max 9 words each), "narration" (a list of pairs, one per English sentence: {"en": "one sentence of 8 to 18 words", "id": "its Indonesian subtitle, at most 84 characters, numbers the Indonesian way: Rp12,5 juta, 35%, 0,4"}; 45-65 English words in all, natural speech, no bullet reading, no internal codes), "teachingJob" (why this slide is here, one sentence), "layout", "eyebrow", "items", "stat", "chart", "diagram", "frameworkId".
+Each slide: "kind", "title" (max 7 words), "bullets" (0-3 bullets, max 9 words each), "narration" (a list of pairs, one per English sentence: {"en": "one sentence of 8 to 18 words", "id": "its Indonesian subtitle, under 100 characters, numbers the Indonesian way: Rp12,5 juta, 35%, 0,4"}; 45-65 English words in all, natural speech, no bullet reading, no internal codes), "teachingJob" (why this slide is here, one sentence), "layout", "eyebrow", "items", "stat", "chart", "diagram", "frameworkId".
 ${LAYOUT_GUIDE}
 ${DESIGN_GUIDE}
 FRAMEWORKS you may draw with layout "framework" (use the exact element names in the narration):
@@ -346,8 +353,9 @@ function styleRows(doc: CourseDoc, v: VideoDoc): Check[] {
 
 /** The cues of one slide (its sentence pairs timed from its audio); the old character-share cues for slides made before brief 03. */
 export function slideCues(s: Slide, start: number): Cue[] {
-  if (s.lines?.length && s.times?.length === s.lines.length) return buildCues(s.lines, s.times, start);
-  return cues(s.subtitle ?? s.narration, start + 0.1, Math.max(0.5, (s.audioSec || estSec(s)) - 0.1)).map((c) => ({ ...c, sentence: 0 }));
+  // `start` is when the slide appears; its voice starts LEAD seconds later
+  if (s.lines?.length && s.times?.length === s.lines.length) return buildCues(s.lines, s.times, start + LEAD, { end: start + slideDur(s), silences: s.sound?.silences });
+  return cues(s.subtitle ?? s.narration, start + LEAD + 0.1, Math.max(0.5, (s.audioSec || estSec(s)) - 0.1)).map((c) => ({ ...c, sentence: 0 }));
 }
 
 const row = (id: string, name: string, what: string, level: 'check' | 'fix', bad: string[], ok: string, keys: string[] = []): Check =>
@@ -389,12 +397,12 @@ function videoRows(doc: CourseDoc, v: VideoDoc): Check[] {
       const probs = cueProblems(cs);
       for (const [id, name, what, level] of [
         ['sub_overlap', 'Subtitles never overlap', 'No subtitle starts before the previous one ends.', 'fix'],
-        ['sub_duration', 'Subtitles stay long enough', 'Each subtitle shows 1.2 to 7 seconds.', 'check'],
+        ['sub_duration', 'Subtitles stay long enough', 'Each subtitle shows 1.2 to 10 seconds.', 'check'],
         ['sub_speed', 'Subtitles can be read in time', 'At most 17 characters per second.', 'check'],
-        ['sub_lines', 'Subtitles fit two lines', 'At most 2 lines of 42 characters.', 'check'],
+        ['sub_lines', 'Subtitles fit two lines', 'At most 2 lines of 50 characters.', 'check'],
       ] as const) out.push(row(id, name, what, level, probs.filter((p) => p.id === id).map((p) => p.note), 'All subtitles fit'));
       const share = v.slides.filter((s) => s.timing === 'share').map((s) => s.n);
-      out.push(row('sub_timing', 'Subtitles are timed from the audio', 'Sentence times come from the pauses found in the voice, not from guessing by length.', 'check', share.length ? [`Slide${share.length > 1 ? 's' : ''} ${share.join(', ')} timed by length only (no pause found); listen to ${share.length > 1 ? 'them' : 'it'}`] : [], `Timed from the pauses in the audio (${v.slides.filter((s) => s.timing === 'silence').length} of ${v.slides.length} slides)`));
+      out.push(row('sub_timing', 'Subtitles are timed from the audio', 'Sentence times come from the words heard in the voice (or its pauses), not from guessing by length.', 'check', share.length ? [`Slide${share.length > 1 ? 's' : ''} ${share.join(', ')} timed by length only (no pause found); listen to ${share.length > 1 ? 'them' : 'it'}`] : [], `Timed from the pauses in the audio (${v.slides.filter((s) => s.timing === 'silence').length} of ${v.slides.length} slides)`));
     }
   }
   const style = styleOf(doc, v); const pres = style.presenter === 'none' ? null : PRESENTERS[style.presenter];
@@ -725,12 +733,12 @@ export async function makeVoice(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
     n += 1; ctl.note(`Recording the voice (${n} of ${todo.length})`);
   });
   await pairSubtitles(doc, v, ctl);
-  await timeSentences(v, dir, ctl);
+  await timeSentences(v, dir, ctl, doc.profile.voiceLanguage);
   v.checks = storyboardChecks(doc, v);
 }
 
 /** Every slide gets its sentence pairs (English + Indonesian); a slide whose pairs no longer match its narration is translated again, sentence by sentence. */
-async function pairSubtitles(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
+export async function pairSubtitles(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   const id = doc.profile.subtitleLanguage === 'id-ID';
   const norm = (t: string) => t.replace(/\s+/g, ' ').trim();
   const same = (s: Slide) => !!s.lines?.length && norm(s.lines.map((l) => l.en).join(' ')) === norm(s.narration);
@@ -753,17 +761,22 @@ async function analyseVoice(file: string, dur: number) {
   return { silences: parseSilences(log, dur), tp: parseLoudnorm(log)?.tp };
 }
 
-/** When each sentence is spoken: the silences found in the real audio, else the share of characters (flagged). */
-async function timeSentences(v: VideoDoc, dir: string, ctl: JobCtl) {
+/** When each sentence is spoken: the words heard in the audio (English voice), else its pauses, else the share of characters (flagged). */
+export async function timeSentences(v: VideoDoc, dir: string, ctl: JobCtl, language = 'en-US') {
   if (!ffmpegPath) return;
   ctl.note('Timing the subtitles from the audio');
-  await limit(v.slides.filter((s) => s.lines?.length), 3, async (s) => {
+  const ears = language.startsWith('en') ? findWhisper() : null;
+  let deaf = '';
+  await limit(v.slides.filter((s) => s.lines?.length), ears ? 2 : 3, async (s) => {
     const file = join(dir, `voice_${nn(s.n)}.mp3`); if (!existsSync(file)) return;
     const dur = s.audioSec || (await probeDuration(file));
     const a = await analyseVoice(file, dur);
-    const t = sentenceTimes(s.lines!.map((l) => l.en), dur, a.silences);
+    const heard = ears ? await heardWords(file, ears).catch((e: Error) => { deaf = e.message.split('\n')[0].slice(0, 160); return []; }) : [];
+    // from pauses only, each sentence is weighed as it is spoken ("500" takes as long as "five hundred")
+    const t = wordSentenceTimes(s.lines!.map((l) => l.en), heard, dur, a.silences) ?? sentenceTimes(s.lines!.map((l) => speakable(l.en, {})), dur, a.silences);
     s.times = t.times; s.timing = t.method; s.sound = a;
   });
+  if (deaf) ctl.note(`Word timing did not run, so the pauses were used: ${deaf}`);
 }
 
 /** The subtitle prompt: Bahasa Indonesia, the course term list, "Anda" (brief 01; a pure function so it can be tested). */
@@ -790,12 +803,7 @@ export async function translateSubtitles(doc: CourseDoc, week: number, narration
 const assTs = (t: number) => { const h = Math.floor(t / 3600); const m = Math.floor((t % 3600) / 60); const s = t % 60; return `${h}:${String(m).padStart(2, '0')}:${s.toFixed(2).padStart(5, '0')}`; };
 
 export function cues(text: string, start: number, dur: number) {
-  const parts = (text.match(/[^.!?]+[.!?]*/g) ?? [text]).flatMap((p) => {
-    const out: string[] = []; let cur = '';
-    for (const w of p.trim().split(/\s+/)) { if ((cur + ' ' + w).trim().length > 84) { out.push(cur.trim()); cur = w; } else cur += ` ${w}`; }
-    if (cur.trim()) out.push(cur.trim());
-    return out;
-  }).filter(Boolean);
+  const parts = (text.match(/[^.!?]+[.!?]*/g) ?? [text]).flatMap((p) => splitLong(p.replace(/\s+/g, ' ').trim())).filter(Boolean);
   const total = parts.reduce((s, p) => s + p.length, 0) || 1;
   let t = start;
   return parts.map((p) => { const d = (p.length / total) * dur; const c = { a: t, b: t + d, text: p }; t += d; return c; });
@@ -813,29 +821,23 @@ function wrap2(text: string, max = 46) {
   for (let i = 0; i < text.length; i++) if (text[i] === ' ' && (best < 0 || Math.abs(i - mid) < Math.abs(best - mid))) best = i;
   return best < 0 ? [text] : [text.slice(0, best), text.slice(best + 1)];
 }
-export const SUB_SIZE = { s: 28, m: 32, l: 40 } as const;
 /**
- * Subtitles as ASS: text centred at (960, y). For the boxed styles one translucent vector panel
- * is drawn behind all lines of a cue (Module 10 combiner style), instead of one box per line.
+ * Subtitles as ASS, centred at (cx, y). Look: white sans-serif on one translucent box that hugs the words (DCMP prefers
+ * a translucent box, above all on light slides; Netflix wants centred, at most two lines). The box is libass's own
+ * (BorderStyle 4: BackColour, padded by the Shadow value), so it is as wide as the text and no wider.
  */
-function assFile(all: { a: number; b: number; text: string }[], st: SubtitleStyle, italic: string[] = []) {
+export function assFile(all: { a: number; b: number; text: string; cx?: number }[], st: SubtitleStyle, italic: string[] = []) {
   const size = SUB_SIZE[st.size];
   const text = st.box === 'light' ? '&H00592312' : '&H00FFFFFF';
-  const style = st.box === 'none' ? `${text},&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1` : `${text},&H000000FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,0,0`;
-  const panel = st.box === 'dark' ? '\\1c&H000000&\\1a&H4D&' : '\\1c&HFFFFFF&\\1a&H1A&';
-  const lines = all.flatMap((c) => {
+  const back = st.box === 'light' ? '&H1AFFFFFF' : '&H40000000';
+  const look = st.box === 'none' ? `${text},&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,3,1` : `${text},&H000000FF,&H00000000,${back},-1,0,0,0,100,100,0,0,4,0,${Math.round(size * 0.36)}`;
+  const lines = all.map((c) => {
     const clean = c.text.replace(/[{}]/g, ''); const l = breakLines(clean) ?? wrap2(clean);
     const y = l.length > 1 ? (st.y >= 540 ? st.y - Math.round(size * 0.62) : st.y + Math.round(size * 0.62)) : st.y;
-    const out: string[] = [];
-    if (st.box !== 'none') {
-      const w = Math.round(Math.min(1760, Math.max(...l.map((x) => x.length)) * size * 0.5 + 60));
-      const h = Math.round(l.length * size * 1.28 + 22);
-      out.push(`Dialogue: 0,${assTs(c.a)},${assTs(c.b)},Sub,,0,0,0,,{\\an7\\pos(${960 - Math.round(w / 2)},${y - Math.round(h / 2)})\\p1\\bord0\\shad0${panel}}m 0 0 l ${w} 0 ${w} ${h} 0 ${h}{\\p0}`);
-    }
-    out.push(`Dialogue: 1,${assTs(c.a)},${assTs(c.b)},Sub,,0,0,0,,{\\an5\\pos(960,${y})}${l.map((x) => italicTerms(x, italic)).join('\\N')}`);
-    return out;
+    const x = clearOfLogos(c.cx ?? 960, st.y, Math.max(...l.map((s) => s.length)), size);
+    return `Dialogue: 1,${assTs(c.a)},${assTs(c.b)},Sub,,0,0,0,,{\\an5\\pos(${x},${y})}${l.map((x) => italicTerms(x, italic)).join('\\N')}`;
   });
-  return `[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Sub,Segoe UI,${size},${style},5,60,60,0,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${lines.join('\n')}\n`;
+  return `[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 2\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Sub,Segoe UI,${size},${look},5,60,60,0,1\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n${lines.join('\n')}\n`;
 }
 
 /* -------------------------------- assemble -------------------------------- */
@@ -936,7 +938,7 @@ export async function assemble(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   // 3. narration: each slide's voice padded to its slide length
   ctl.note('Joining the voice');
   const aIn = tl.flatMap(({ s }) => ['-i', join(dir, `voice_${nn(s.n)}.mp3`)]);
-  const aF = tl.map(({ dur }, i) => `[${i}:a]aresample=44100,aformat=channel_layouts=mono,apad,atrim=0:${dur.toFixed(3)},asetpts=PTS-STARTPTS[a${i}]`).join(';');
+  const aF = tl.map(({ dur }, i) => `[${i}:a]aresample=44100,aformat=channel_layouts=mono,afade=t=in:d=0.02,adelay=${Math.round(LEAD * 1000)}:all=1,apad,atrim=0:${dur.toFixed(3)},asetpts=PTS-STARTPTS[a${i}]`).join(';');
   await ff([...aIn, '-filter_complex', `${aF};${tl.map((_, i) => `[a${i}]`).join('')}concat=n=${tl.length}:v=0:a=1[a]`, '-map', '[a]', '-c:a', 'pcm_s16le', 'narration_raw.wav'], tmp);
   // loudness to -16 LUFS (two passes: measure, then a linear gain), peak at most -1.5 dBFS (brief 03 §3.5)
   const probe = await run(ffmpegPath!, ['-hide_banner', '-nostats', '-i', join(tmp, 'narration_raw.wav'), '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json', '-f', 'null', '-'], { maxBuffer: 1 << 24 }).catch((e) => e);
@@ -945,11 +947,14 @@ export async function assemble(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   const after = await run(ffmpegPath!, ['-hide_banner', '-nostats', '-i', join(tmp, 'narration.wav'), '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json', '-f', 'null', '-'], { maxBuffer: 1 << 24 }).catch((e) => e);
   const m2 = parseLoudnorm(`${after.stderr ?? ''}`);
 
-  // 4. subtitles (always as files; burned in when chosen)
+  // 4. subtitles (always as files; burned in when chosen). Timing is read from the audio again (free), so a video
+  // voiced earlier gets the current timing rules.
+  await timeSentences(v, dir, ctl, doc.profile.voiceLanguage);
   const all = tl.flatMap(({ s, start }) => slideCues(s, start));
   writeFileSync(join(dir, `${v.id}.vtt`), vttOf(all));
   writeFileSync(join(dir, `${v.id}.srt`), srtOf(all));
-  writeFileSync(join(tmp, 'subs.ass'), assFile(all, style.subtitles, (doc.terms ?? []).filter((t) => t.keepEnglish).map((t) => t.term)));
+  const placed = tl.flatMap(({ s, start }) => slideCues(s, start).map((c) => ({ ...c, cx: subtitleCentre(sideOf(s, style), style.subtitles.y) })));
+  writeFileSync(join(tmp, 'subs.ass'), assFile(placed, style.subtitles, (doc.terms ?? []).filter((t) => t.keepEnglish).map((t) => t.term)));
 
   // 4b. lip-synced presenter clips (paid, LatentSync), when switched on
   const lips = await makeLipSync(doc, v, style, tl, dir, tmp, ctl);
@@ -958,23 +963,36 @@ export async function assemble(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   ctl.note('Adding the presenter, logos and subtitles');
   const inputs: string[] = ['-i', 'base.mp4', '-i', 'narration.wav'];
   const fl: string[] = []; let prev = '0:v'; let idx = 2;
+  let presenterSize: '1440x1536' | '720x768' | undefined;
   if (style.presenter !== 'none') {
     for (const seg of tl) {
       const a = seg.s.avatar; const clip = lips.get(seg.s.n); if (!a || a.side === 'none' || !clip) continue;
       const { presenter } = await ensurePose(style.presenter, a.pose);
-      inputs.push('-i', clip);
-      const out = lipSyncOverlay({ idx, prev, key: keyFilter(presenter), frame: FRAMES[a.frame].filter, pos: FRAMES[a.frame][a.side as 'left' | 'right'], start: seg.start, dur: seg.dur, tag: `ls${seg.s.n}` });
+      // as for Module 11: upscale the lip-synced clip, then key and size it into one small clip with transparency, so the
+      // final pass does not hold many large pictures at once
+      ctl.note('Sharpening the lip-synced presenter');
+      const hi = await sharpLoop(clip);
+      if (hi.sharp) presenterSize ??= '1440x1536'; else { presenterSize = '720x768'; ctl.note(`The presenter is not upscaled: ${hi.why}`); }
+      const keyed = `keyed_${nn(seg.s.n)}.mov`;
+      const flip = mirrorPresenter(style.presenter, a.pose, a.side) ? ',hflip' : '';
+      await ff(['-i', hi.file, '-t', seg.dur.toFixed(3), '-vf', `${keyFilter(presenter)},${FRAMES[a.frame].filter}${flip},format=yuva444p10le`, '-c:v', 'prores_ks', '-profile:v', '4', '-qscale:v', '12', '-an', keyed], tmp);
+      inputs.push('-i', keyed);
+      const out = lipSyncOverlay({ idx, prev, key: 'null', frame: 'null', pos: FRAMES[a.frame][a.side as 'left' | 'right'], start: seg.start, dur: seg.dur, tag: `ls${seg.s.n}` });
       fl.push(...out.lines); prev = out.prev; idx += 1;
     }
     const groups = new Map<string, typeof tl>();
-    for (const seg of tl) { const a = seg.s.avatar; if (!a || a.side === 'none' || lips.has(seg.s.n)) continue; const k = `${a.pose}|${a.frame}`; groups.set(k, [...(groups.get(k) ?? []), seg]); }
+    for (const seg of tl) { const a = seg.s.avatar; if (!a || a.side === 'none' || lips.has(seg.s.n)) continue; const k = `${a.pose}|${a.frame}|${mirrorPresenter(style.presenter, a.pose, a.side) ? 'mirror' : ''}`; groups.set(k, [...(groups.get(k) ?? []), seg]); }
     let g = 0;
     for (const [k, segs] of groups) {
-      const [pose, frame] = k.split('|') as [string, 'waist' | 'bust'];
+      const [pose, frame, flip] = k.split('|') as [string, 'waist' | 'bust', '' | 'mirror'];
       const { presenter, loop } = await ensurePose(style.presenter, pose);
-      inputs.push('-stream_loop', '-1', '-i', loop);
+      // upscaled before keying (server/upscale.ts); made once per pose, then reused
+      ctl.note('Sharpening the presenter (once for each gesture)');
+      const hi = await sharpLoop(loop);
+      if (hi.sharp) presenterSize ??= '1440x1536'; else { presenterSize = '720x768'; ctl.note(`The presenter is not upscaled: ${hi.why}`); }
+      inputs.push('-stream_loop', '-1', '-i', hi.file);
       const fr = FRAMES[frame];
-      fl.push(`[${idx}:v]${keyFilter(presenter)},${fr.filter},format=yuva420p,split=${segs.length}${segs.map((_, i) => `[p${g}_${i}]`).join('')}`);
+      fl.push(`[${idx}:v]${keyFilter(presenter)},${fr.filter}${flip ? ',hflip' : ''},format=yuva420p,split=${segs.length}${segs.map((_, i) => `[p${g}_${i}]`).join('')}`);
       segs.forEach((seg, i) => {
         const pos = fr[seg.s.avatar!.side as 'left' | 'right'];
         fl.push(`[${prev}][p${g}_${i}]overlay=x=${pos.x}:y=${pos.y}:shortest=1:enable='between(t,${seg.start.toFixed(3)},${(seg.start + seg.dur - 0.001).toFixed(3)})'[o${g}_${i}]`);
@@ -1011,11 +1029,11 @@ export async function assemble(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   await ff([...inputs, '-filter_complex_script', 'filter.txt', '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-preset', 'medium', '-crf', '19', '-pix_fmt', 'yuv420p', '-r', String(FPS),
     '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-movflags', '+faststart', join(dir, `${v.id}.mp4`)], tmp);
 
-  for (const { s } of tl) rmSync(join(tmp, `seg_${nn(s.n)}.mp4`), { force: true });
+  for (const { s } of tl) { rmSync(join(tmp, `seg_${nn(s.n)}.mp4`), { force: true }); rmSync(join(tmp, `keyed_${nn(s.n)}.mov`), { force: true }); }
   v.durationSec = Math.round((total + outro) * 10) / 10;
   v.videoUrl = `${fileUrl(doc.id, `videos/${v.id}/${v.id}.mp4`)}?t=${Date.now()}`;
   v.vttUrl = `${fileUrl(doc.id, `videos/${v.id}/${v.id}.vtt`)}?t=${Date.now()}`;
-  v.built = { mode: style.mode, voiceId: voiceSpec(style.voice).id, presenter: style.presenter, lipSync: lips.size ? (SETTINGS.lipSyncTest ? 'test' : 'latentsync') : 'off', ...(m2 ? { audio: { lufs: m2.i, tp: m2.tp } } : {}), at: new Date().toISOString() };
+  v.built = { mode: style.mode, voiceId: voiceSpec(style.voice).id, presenter: style.presenter, lipSync: lips.size ? (SETTINGS.lipSyncTest ? 'test' : 'latentsync') : 'off', ...(presenterSize ? { presenterSize } : {}), ...(m2 ? { audio: { lufs: m2.i, tp: m2.tp } } : {}), at: new Date().toISOString() };
 }
 
 /* ------------------------------ lip-sync ------------------------------ */
@@ -1035,14 +1053,14 @@ async function makeLipSync(doc: CourseDoc, v: VideoDoc, style: VideoStyle, tl: {
   if (!lipSyncOn(style, SETTINGS.lipSyncEngine)) return out;
   const mode = SETTINGS.lipSyncTest ? 'test' as const : 'latentsync' as const;
   const shown = tl.map(({ s }) => s).filter((s) => s.avatar && s.avatar.side !== 'none');
-  const keyOf = (s: Slide) => sha256(`${mode}|${lipSyncPose(style, s)}|${LIPSYNC_TAIL}|${sha256(readFileSync(join(dir, `voice_${nn(s.n)}.mp3`)))}`).slice(0, 16);
+  const keyOf = (s: Slide) => sha256(`${mode}|${lipSyncPose(style, s)}|${LEAD}|${LIPSYNC_TAIL}|${sha256(readFileSync(join(dir, `voice_${nn(s.n)}.mp3`)))}`).slice(0, 16);
   const todo = shown.filter((s) => !(s.lipSync?.mode === mode && s.lipSync.key === keyOf(s) && existsSync(lipFile(dir, s))));
   let n = 0;
   if (todo.length) ctl.note(mode === 'test' ? `Lip-sync test mode: making ${todo.length} stand-in clips on this computer` : `Moving the presenter's lips with the voice (0 of ${todo.length})`);
   await limit(todo, 2, async (s) => {
     const { loop } = await ensurePose(style.presenter as Exclude<VideoStyle['presenter'], 'none'>, s.avatar!.pose);
     const wav = `lipsync_in_${nn(s.n)}.wav`;
-    await ff(['-i', join(dir, `voice_${nn(s.n)}.mp3`), '-af', `apad=pad_dur=${LIPSYNC_TAIL}`, '-ar', '44100', '-ac', '1', wav], tmp);
+    await ff(['-i', join(dir, `voice_${nn(s.n)}.mp3`), '-af', `adelay=${Math.round(LEAD * 1000)}:all=1,apad=pad_dur=${LIPSYNC_TAIL}`, '-ar', '44100', '-ac', '1', wav], tmp);
     const file = lipFile(dir, s);
     if (mode === 'test') {
       await ff(['-stream_loop', '-1', '-i', loop, '-i', wav, '-map', '0:v', '-map', '1:a', '-shortest', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-c:a', 'aac', file], tmp);

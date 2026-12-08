@@ -6,7 +6,7 @@
 import { useEffect, useState } from 'react';
 import { CalendarCheck, Check, Clapperboard, LayoutTemplate, Image as ImageIcon, Loader2, Mic, User, Wand2, Zap } from 'lucide-react';
 import type { CaseLook, CourseDoc, VideoDoc, VideoStyle } from '../../../../shared/course.ts';
-import { plannedUnits, recommendedStyle } from '../../../../shared/video.ts';
+import { lipSyncOn, plannedUnits, presenterNote, recommendedStyle } from '../../../../shared/video.ts';
 import { CASE_LOOKS } from '../../../../shared/themes.ts';
 import { runningJobs, useApp } from '../../../store/app';
 import type { Library } from '../../../store/library';
@@ -67,7 +67,7 @@ export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: 
       <div className="vstart-head">
         <div className="eyebrow">Set up this video</div>
         <h2>Choose how the video looks and sounds, then let the AI plan it</h2>
-        <p className="secondary">The plan, the worked example and the slides are made first, so you can check every scene on the canvas. Voice clips{st.mode === 'image' ? ' and AI pictures' : ''} cost money and are made only after you approve the plan.</p>
+        <p className="secondary">The plan, the worked example and the slides are made first, so you can check every scene on the canvas. {['Voice clips', u.lipSyncClips && !lib?.lipSync?.test ? 'lip-sync clips' : '', st.mode === 'image' ? 'AI pictures' : ''].filter(Boolean).join(', ').replace(/, ([^,]*)$/, ' and $1')} cost money and are made only after you approve the plan.</p>
       </div>
       <div className="vstart-grid">
         <div className="vstart-choices">
@@ -100,7 +100,7 @@ export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: 
                 <span className="vs-photo none"><User aria-hidden="true" /></span><b>No presenter</b><span>Slides only</span>
               </button>
             </div>
-            <p className="vs-note">{lib?.presenters.some((p) => p.available === false) ? 'Presenters marked “Not on this server” can only be used where their video clips are installed; their voices can still be chosen below.' : 'The presenter is a short repeating clip; the mouth does not move with the voice yet.'}</p>
+            <p className="vs-note">{lib?.presenters.some((p) => p.available === false) ? 'Presenters marked “Not on this server” can only be used where their video clips are installed; their voices can still be chosen below.' : presenterNote(lipSyncOn(st, lib?.lipSync?.engine ?? 'none'))}</p>
             <div className="vs-voice-head"><Mic aria-hidden="true" /><b>Voice</b><span className="cost-tag paid">Paid · voice clips</span></div>
             {mismatch && (
               <div className="vs-warn">{presenter!.name} appears on screen, but the voice is “{st.voice.label}”.
@@ -128,7 +128,7 @@ export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: 
                 <textarea className="textarea" rows={2} value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="e.g. how credit sales make a profitable month run out of cash" /></label>
             )}
             {caseLook !== 'none' && <CasePicker doc={doc} v={v} value={caseId} onChange={setCaseId} focus={focus} />}
-            {caseLook !== 'none' && <p className="vs-note">Every number is checked against your files. All looks are drawn on this computer; no AI pictures.</p>}
+            {caseLook !== 'none' && <p className="vs-note">Every number is checked against your references (files and ticked web pages). All looks are drawn on this computer; no AI pictures.</p>}
           </section>
 
           <section className="vs-sec card">

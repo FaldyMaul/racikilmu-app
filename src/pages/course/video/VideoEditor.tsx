@@ -7,7 +7,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, BookMarked, Captions, Check, CircleAlert, Clapperboard, Eye, EyeOff, Film, Image as ImageIcon, LayoutTemplate, Loader2, Palette, Plus, Sparkles, User, Volume2, VolumeX, Wand2 } from 'lucide-react';
 import type { CourseDoc, OverlayItem, Slide, VideoDoc, VideoStyle } from '../../../../shared/course.ts';
-import { recommendedStyle, videoUnits } from '../../../../shared/video.ts';
+import { LEAD, lipSyncOn, lipSyncWaitMin, presenterNote, recommendedStyle, videoUnits } from '../../../../shared/video.ts';
+import { buildCues, firstCueText } from '../../../../shared/subtitles.ts';
 import { Empty, Modal } from '../../../components/ui';
 import { Assistant } from '../../../components/copilot/Copilot';
 import { useCourse, useCourseBase } from '../../../components/guide/StepGuide';
@@ -135,7 +136,7 @@ export function VideoEditor() {
             </div>
             <Stage slide={slide} style={style} lib={lib} assets={assets} sel={sel} onSelect={onSelect} onOverlay={onOverlay}
               onSubsY={(y) => act(doc.id, 'PATCH', '/video-style', { style: { subtitles: { y } }, videoId: v.style ? v.id : undefined })}
-              t={play.playing ? play.local : null} live={play.playing ? play.live : undefined} playing={play.playing} cue={play.cue || firstCue(slide)} safe={safe}
+              t={play.playing ? play.local : null} live={play.playing ? play.live : undefined} playing={play.playing} cue={play.cue || (slide ? firstCueText(slide) : '')} safe={safe}
               final={watch && v.videoUrl ? { url: v.videoUrl, vtt: v.vttUrl } : undefined} />
             {stale && !watch && <p className="stale-note">You changed something after the video was made. Press “Make the video” to update it; only what changed is redone.</p>}
             <Timeline segs={segs} style={style} current={n} t={play.t} playing={play.playing} onPlay={play.toggle} onSeek={play.seek} onSelect={pick} />
@@ -167,8 +168,6 @@ export function VideoEditor() {
 }
 
 /* ------------------------------ pieces ------------------------------ */
-
-const firstCue = (s?: Slide) => (s?.subtitle ?? '').split(/(?<=[.!?])\s+/)[0]?.slice(0, 90) ?? '';
 
 function Steps({ v }: { v: VideoDoc }) {
   const st = v.steps;
@@ -253,7 +252,10 @@ function usePreview(segs: ReturnType<typeof timeline>, style: VideoStyle, n: num
         cur.current = i; const sg = segs[i]; onSlide(sg.s.n);
         audio.current?.pause(); audio.current = null; window.speechSynthesis?.cancel();
         if (sg.s.audioUrl && sg.s.voiceId === style.voice.id) {
-          const a = new Audio(sg.s.audioUrl); a.currentTime = Math.max(0, now - sg.start); a.play().catch(() => undefined); audio.current = a;
+          // the voice starts LEAD seconds after the slide appears, as in the rendered video
+          const into = now - sg.start - LEAD; const a = new Audio(sg.s.audioUrl); audio.current = a;
+          if (into >= 0) { a.currentTime = into; a.play().catch(() => undefined); }
+          else window.setTimeout(() => { if (audio.current === a) a.play().catch(() => undefined); }, -into * 1000);
         } else if (freeVoice && window.speechSynthesis && now - sg.start < 1) {
           // free preview: the browser's own English voice at the planning pace (115 words a minute is about 0.9x)
           const u = new SpeechSynthesisUtterance(sg.s.narration); u.lang = 'en-US'; u.rate = 0.92;
@@ -272,9 +274,12 @@ function usePreview(segs: ReturnType<typeof timeline>, style: VideoStyle, n: num
   const local = sg ? t - sg.start : 0;
   const text = sg?.s.subtitle ?? '';
   const parts = text.match(/[^.!?]+[.!?]*/g) ?? (text ? [text] : []);
-  const speak = sg ? (sg.s.audioSec || sg.dur - 0.6) : 1;
+  const speak = sg ? (sg.s.audioSec || sg.dur - LEAD) : 1;
+  // timed slides show the same cues as the rendered video; older ones keep the even-pace estimate
+  const timed = sg && sg.s.lines?.length && sg.s.times?.length === sg.s.lines.length ? buildCues(sg.s.lines, sg.s.times, LEAD, { end: sg.dur, silences: sg.s.sound?.silences }) : null;
   let cue = '';
-  if (playing && parts.length) { const len = parts.reduce((s, p) => s + p.length, 0); let acc = 0; for (const p of parts) { acc += p.length; if (local <= (acc / len) * speak) { cue = p.trim(); break; } } }
+  if (playing && timed) cue = timed.find((c) => local >= c.a && local < c.b)?.text ?? '';
+  else if (playing && parts.length) { const len = parts.reduce((s, p) => s + p.length, 0); let acc = 0; for (const p of parts) { acc += p.length; if (local - LEAD <= (acc / len) * speak) { cue = p.trim(); break; } } }
   return {
     playing, t, local, cue, live,
     toggle: () => (playing ? stop() : startAt(t >= total - 0.1 ? 0 : t)),
@@ -289,15 +294,16 @@ function MakeModal({ open, onClose, doc, v, style, onGo }: { open: boolean; onCl
   const prices = usePrices(doc.id); const { lib } = useLibrary();
   const u = videoUnits(v, style, lib?.lipSync?.engine);
   const rows = costRows({ prices, planned: true, textCalls: 0, caseLook: 'none', voiceClips: u.voiceClips, voiceChars: u.voiceChars, voiceLabel: style.voice.label, pictures: u.pictures, subtitles: u.subtitleCalls > 0, mode: style.mode, presenter: style.presenter, lipSyncClips: u.lipSyncClips, lipSyncSec: u.lipSyncSec, lipSyncTest: lib?.lipSync?.test });
-  const mins = Math.max(2, Math.round(v.slides.length * (style.mode === 'html' ? 0.35 : 0.2) + (u.pictures ? 2 : 0) + (u.voiceClips ? 1 : 0) + 1.5));
+  const lipMin = lib?.lipSync?.test ? 0 : lipSyncWaitMin(u.lipSyncClips);
+  const mins = Math.max(2, Math.round(v.slides.length * (style.mode === 'html' ? 0.35 : 0.2) + (u.pictures ? 2 : 0) + (u.voiceClips ? 1 : 0) + 1.5) + lipMin);
   return (
     <Modal open={open} onClose={onClose} title="Make the video" width={640}
       footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn--accent" onClick={onGo}><Clapperboard />Make the video</button></>}>
       <div className="stack" style={{ gap: 12 }}>
-        <p className="secondary">Only what changed is made again; recorded voice clips and pictures are reused. About {mins} minutes; you can keep editing other videos meanwhile.</p>
+        <p className="secondary">Only what changed is made again; recorded voice clips and pictures are reused. About {mins} minutes{lipMin ? ', most of it waiting for the lip-sync clips' : ''}; you can keep editing other videos meanwhile.</p>
         <CostTable rows={rows} split={false} />
         {v.checks?.some((c) => c.level !== 'ok') && <><div className="eyebrow">Plan checks</div><CheckList checks={v.checks} /></>}
-        <p className="muted" style={{ fontSize: 12 }}>{doc.title}: the presenter is a repeating clip; the mouth does not follow the voice yet.</p>
+        {style.presenter !== 'none' && <p className="muted" style={{ fontSize: 12 }}>{presenterNote(lipSyncOn(style, lib?.lipSync?.engine ?? 'none'))}</p>}
       </div>
     </Modal>
   );

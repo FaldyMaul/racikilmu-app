@@ -6,7 +6,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as RPE } from 'react';
 import { ImageIcon } from 'lucide-react';
 import type { AssetDoc, OverlayItem, Slide, VideoStyle } from '../../../../shared/course.ts';
-import { AVATAR_BOX, BUST_CROP, H, SUB_PRESETS, SUB_SIZE, W, contentBox, pictureBox } from '../../../../shared/video.ts';
+import { AVATAR_BOX, BUST_CROP, H, SUB_PRESETS, SUB_SIZE, W, contentBox, mirrorPresenter, pictureBox, subtitleCentre, subtitlePreview } from '../../../../shared/video.ts';
+import { breakLines } from '../../../../shared/subtitles.ts';
 import type { Library } from '../../../store/library';
 
 export type Sel = { kind: 'slide' } | { kind: 'avatar' } | { kind: 'subs' } | { kind: 'logo'; id: string } | { kind: 'video' };
@@ -58,7 +59,7 @@ export function Stage({ slide, style, lib, assets, sel, onSelect, onOverlay, onS
             <button className={`layer-avatar${sel.kind === 'avatar' ? ' is-sel' : ''}`} aria-label="Presenter: click to change position"
               style={place({ ...AVATAR_BOX[frame][side], w: AVATAR_BOX[frame].w, h: AVATAR_BOX[frame].h })}
               onPointerDown={(e) => { e.stopPropagation(); onSelect({ kind: 'avatar' }); }}>
-              <Presenter pose={pose} frame={frame} playing={playing} />
+              <Presenter pose={pose} frame={frame} playing={playing} mirror={mirrorPresenter(style.presenter, pose.id, side)} />
             </button>
           )}
 
@@ -69,7 +70,7 @@ export function Stage({ slide, style, lib, assets, sel, onSelect, onOverlay, onS
           })}
 
           {/* 4. subtitle */}
-          {style.subtitles.burnIn && <Subtitle st={style.subtitles} text={cue} k={k} selected={sel.kind === 'subs'} onSelect={() => onSelect({ kind: 'subs' })} onY={onSubsY} />}
+          {style.subtitles.burnIn && <Subtitle st={style.subtitles} text={cue} k={k} selected={sel.kind === 'subs'} onSelect={() => onSelect({ kind: 'subs' })} onY={onSubsY} side={side} />}
         </div>
       </div>
     </div>
@@ -115,13 +116,14 @@ function Draft({ slide, box, mode }: { slide: Slide; box: { x: number; y: number
 }
 
 /** Presenter loop (transparent clip) in waist-up or close-up framing. */
-function Presenter({ pose, frame, playing }: { pose: Library['presenters'][number]['poses'][number]; frame: 'waist' | 'bust'; playing: boolean }) {
+function Presenter({ pose, frame, playing, mirror }: { pose: Library['presenters'][number]['poses'][number]; frame: 'waist' | 'bust'; playing: boolean; mirror: boolean }) {
   const v = useRef<HTMLVideoElement>(null);
   useEffect(() => { if (!v.current) return; if (playing) v.current.play().catch(() => undefined); else v.current.pause(); }, [playing, pose.clip]);
   const media = pose.clip ? <video ref={v} src={pose.clip} muted loop playsInline poster={pose.still} /> : pose.still ? <img src={pose.still} alt="" /> : <span className="avatar-wait">Preparing…</span>;
-  if (frame === 'waist') return <span className="avatar-fill">{media}</span>;
+  const flip = mirror && (pose.clip || pose.still) ? ' is-mirrored' : ''; // as the final video does it
+  if (frame === 'waist') return <span className={`avatar-fill${flip}`}>{media}</span>;
   const s = AVATAR_BOX.bust.w / BUST_CROP.size; // close-up: the square crop of the waist-up loop
-  return <span className="avatar-crop"><span style={{ width: BUST_CROP.src.w * s, height: BUST_CROP.src.h * s, left: -BUST_CROP.x * s, top: -BUST_CROP.y * s }}>{media}</span></span>;
+  return <span className={`avatar-crop${flip}`}><span style={{ width: BUST_CROP.src.w * s, height: BUST_CROP.src.h * s, left: -BUST_CROP.x * s, top: -BUST_CROP.y * s }}>{media}</span></span>;
 }
 
 function useDrag(k: number, onMove: (dx: number, dy: number) => void, onEnd: () => void) {
@@ -150,16 +152,19 @@ function Overlay({ o, a, k, selected, onSelect, onChange }: { o: OverlayItem; a:
   );
 }
 
-function Subtitle({ st, text, k, selected, onSelect, onY }: { st: VideoStyle['subtitles']; text: string; k: number; selected: boolean; onSelect: () => void; onY: (y: number) => void }) {
+function Subtitle({ st, text, k, selected, onSelect, onY, side }: { st: VideoStyle['subtitles']; text: string; k: number; selected: boolean; onSelect: () => void; onY: (y: number) => void; side: 'left' | 'right' | 'none' }) {
   const [y, setY] = useState(st.y);
   useEffect(() => setY(st.y), [st.y]);
   const snap = (v: number) => (Math.abs(v - SUB_PRESETS.bottom) < 40 ? SUB_PRESETS.bottom : Math.abs(v - SUB_PRESETS.top) < 40 ? SUB_PRESETS.top : Math.round(v));
   const drag = useDrag(k, (_dx, dy) => setY(snap(Math.max(40, Math.min(1040, st.y + dy)))), () => onY(y));
+  const lines = text ? breakLines(text) ?? [text] : ['Subtitles appear here'];
+  // two lines grow away from the nearer edge, exactly as in the finished video (assFile)
+  const shift = lines.length > 1 ? Math.round(SUB_SIZE[st.size] * 0.62) * (y >= 540 ? -1 : 1) : 0;
   return (
-    <div className={`layer-subs box-${st.box}${selected ? ' is-sel' : ''}`} style={{ top: y, fontSize: SUB_SIZE[st.size] }}
+    <div className={`layer-subs box-${st.box}${selected ? ' is-sel' : ''}`} style={{ top: y + shift, left: subtitleCentre(side, y, Math.max(...lines.map((l) => l.length)), SUB_SIZE[st.size]), ...subtitlePreview(SUB_SIZE[st.size]) }}
       onPointerDown={(e) => { onSelect(); drag.onPointerDown(e); }} onPointerMove={drag.onPointerMove} onPointerUp={drag.onPointerUp}
       role="button" aria-label="Subtitles: drag up or down" tabIndex={0}>
-      <span>{text || 'Subtitles appear here'}</span>
+      <span>{lines.join('\n')}</span>
     </div>
   );
 }

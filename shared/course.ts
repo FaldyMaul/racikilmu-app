@@ -389,7 +389,7 @@ export interface Slide {
   spoken?: string;
   /** Start and end (seconds inside this slide's audio) of each sentence, and how they were found. */
   times?: { a: number; b: number }[];
-  timing?: 'silence' | 'share';
+  timing?: 'words' | 'silence' | 'share';
   /** Sound measured on this slide's voice file (silences and true peak). */
   sound?: { silences: { from: number; to: number }[]; tp?: number };
 }
@@ -416,7 +416,7 @@ export interface VideoDoc {
   durationSec?: number;
   error?: string;
   style?: VideoStyle;         // only when this video differs from the course style
-  built?: { mode: RenderMode; voiceId: string; presenter: PresenterId | 'none'; lipSync?: 'latentsync' | 'test' | 'off'; /** loudness of the narration in the final file (brief 03) */ audio?: { lufs: number; tp: number }; at: string };
+  built?: { mode: RenderMode; voiceId: string; presenter: PresenterId | 'none'; lipSync?: 'latentsync' | 'test' | 'off'; /** size of the presenter loop used: 1440x1536 when upscaled (lip-synced clips stay 720x768 for now) */ presenterSize?: '1440x1536' | '720x768'; /** loudness of the narration in the final file (brief 03) */ audio?: { lufs: number; tp: number }; at: string };
   /** Choices made before planning: worked example and whether to make the video right after the plan is approved. */
   setup?: { caseLook: CaseLook | 'none'; caseFocus?: string; caseId?: string; autoMake: boolean; at: string };
   /** Real cases found in the lecturer's own references for this video's worked example (checked word for word). */

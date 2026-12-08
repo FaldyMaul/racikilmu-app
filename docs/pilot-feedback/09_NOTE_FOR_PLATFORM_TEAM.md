@@ -34,7 +34,7 @@ matter most: a student who loses an answer loses trust in the whole course.
 | 6 | **Forum:** the reply instruction next to the reply box; optional minimum words; optional anonymous posts; optional "best answer" vote | PT-0514, PT-0687, PT-0680, PT-0525 | The reply instruction is printed at the end of the forum page, ready to copy next to the reply box. |
 | 7 | **Reading display:** font size control, line spacing, left alignment (no full justify), a highlight tool, the accessibility menu on the main page (images do not load in the immersive reader) | PT-0560, PT-0388, PT-1161, PT-1263 | Every student item is a self-contained web page (18 px text, 1.6 line height, left aligned, at most 72 characters per line, real tables, pictures with alt text and captions). The package opens at `index.html`. |
 | 8 | **Pictures that load on weak networks** | PT-0154, PT-0155, PT-0557, PT-0993 | Pictures are small SVG or PNG files (checked at 300 KB or less) with alt text, next to the page that uses them. |
-| 9 | **Video:** starts fast, plays in Safe Exam Browser, not cropped by the player, no second caption track over the subtitles in the picture | PT-0420, PT-0423 (cut off); doubled captions PT-0185, PT-0198 | One MP4 per video with Indonesian subtitles burned in, raised above the player's control bar. No caption file goes to students (the production package keeps `.vtt`/`.srt` for accessibility needs). Please do not add an automatic caption track. |
+| 9 | **Video:** starts fast, plays in Safe Exam Browser, not cropped by the player, no second caption track over the subtitles in the picture | PT-0420, PT-0423 (cut off); doubled captions PT-0185, PT-0198 | One MP4 per video with Indonesian subtitles burned in near the bottom edge of the picture. Please make the player's control bar hide while the video plays, or sit below the picture, so it does not cover them. No caption file goes to students (the production package keeps `.vtt`/`.srt` for accessibility needs). Please do not add an automatic caption track. |
 | 10 | **Study aids:** flashcards before the quiz, a progress tracker, deadlines and reminders, points, an AI mentor for questions about the material | 27 students (PT-1068, PT-1129, PT-1171) | Each teaching week has a short glossary (6–10 terms, Indonesian term with its English term and a one-line meaning) written so each entry can become a flashcard. |
 | 11 | **Know where you are:** week colours or markers | PT-1084 | Each week has an index page and a "Pengantar minggu" item first; the course has a start page. |
 
@@ -53,6 +53,6 @@ names, and where to work and hand in.
 3. A final assessment shows one field per sub-question, and the AI grader uses the marking guide's instruction block.
 4. A student page from the package looks the same in the platform as when opened on its own (no `##`, `**` or code
    symbols, pictures load, tables are tables).
-5. Videos show only the burned-in subtitles, above the control bar.
+5. Videos show only the burned-in subtitles, and the control bar does not cover them while playing.
 
 Questions about the files: the course team (RacikIlmu). This note asks nothing of the EIL app team.

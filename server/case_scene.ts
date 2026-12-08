@@ -10,7 +10,7 @@
  * Every page is a pure function of time (window.setTime) so it is captured frame by frame like the other slides.
  */
 import type { Slide } from '../shared/course.ts';
-import { cueTimes } from '../shared/video.ts';
+import { SUB_SIZE, cueTimes } from '../shared/video.ts';
 import { DEFAULT_THEME, palette } from '../shared/themes.ts';
 import type { PageInput } from './slide_page.ts';
 import { iconSvg } from './slides_html.ts';
@@ -35,7 +35,7 @@ export function scenePage(p: PageInput & { steps?: { labels: string[]; index: nu
   const D = dur;
   // the frame stays clear of burned-in subtitles
   const subsBottom = subs.burnIn && subs.y >= 540; const subsTop = subs.burnIn && subs.y < 540;
-  const FY = subsTop ? subs.y + 58 : 84; const FB = subsBottom ? subs.y - 64 : 1050; const FH = FB - FY;
+  const FY = subsTop ? subs.y + 58 : 84; const FB = subsBottom ? subs.y - SUB_SIZE[subs.size] * 2 : 1050; const FH = FB - FY; // room for two lines
   const src = s.caseSource;
   const where = src?.kind === 'real' ? [src.source, src.where].filter(Boolean).join(', ') : '';
   const caseName = s.caseTitle || 'Case';

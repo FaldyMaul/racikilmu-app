@@ -72,9 +72,14 @@ export const LANG_LINE: Record<TextLang, string> = {
   en: 'Students read English. Write every text students see in English (titles, headings, body text, questions, options, feedback), even when the SOURCES are in Indonesian: take their facts and say them in English (amounts too: "Rp12 million", not "Rp12 juta"). Clear, for undergraduates. Call the student "you".',
 };
 
-/** Rules for Indonesian subtitles of the English narration (a translation: nothing is added or left out). */
-export const SUBTITLES_ID = `Translate each narration into natural Bahasa Indonesia subtitles. Keep the full meaning (no summarising, nothing added).
-Short plain sentences, as a lecturer speaks in class. Call the student "Anda". No long dashes.`;
+/**
+ * Rules for Indonesian subtitles of the English narration: the facts of a translation in the words of a subtitle. A word
+ * for word translation ran at 17 characters a second, too fast to read (the user, 8 December 2026).
+ */
+export const SUBTITLES_ID = `Translate each narration into natural Bahasa Indonesia subtitles. Keep every number, name, term and step; add nothing.
+Students read these while they listen, so write as a subtitler does, not word for word: the fewest natural words, about as long as the English sentence and under 100 characters. Drop filler and a subject that was just named.
+Short plain sentences, as a lecturer speaks in class. Call the student "Anda". No long dashes.
+Numbers: write one to ten as words and anything above ten as digits (60 hari, Rp180 juta). Money and percentages are always digits.`;
 /** What the subtitle translator does with terms, with and without a course term list. */
 export const SUBTITLE_TERMS_RULE = {
   listed: 'A term that is not on the list: use the usual Indonesian word, with the English term in brackets only the first time it appears.',

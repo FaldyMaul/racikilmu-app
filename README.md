@@ -11,7 +11,7 @@ the next one starts, and the server enforces every approval.
 | 3 Arrange the weeks | drag items, edit what each item teaches | plans weeks and items (LLM), keeps undo history |
 | 4 Approve the outline | read the checks, approve this version | blocks approval while a check says “Fix this” |
 | 5 Write the weekly materials | read, edit, rewrite one item, approve | writes each item, runs checks and a second AI review; week 1 must be approved first |
-| 6 Make the videos | set up each video first (look, presenter, voice, worked example look, when to make it) with the cost of each step; check the scenes on the canvas; approve the plan, then the finished video | plan + worked example + slide pages (text calls only) → after approval: chosen voice, AI pictures if chosen, Indonesian subtitles → render with presenter loop (no lip-sync), logos, subtitles, outro. See docs/VIDEO_STUDIO.md and docs/VIDEO_QA_ROUND_4.md |
+| 6 Make the videos | set up each video first (look, presenter, voice, worked example look, when to make it) with the cost of each step; check the scenes on the canvas; approve the plan, then the finished video | plan + worked example + slide pages (text calls only) → after approval: chosen voice, AI pictures if chosen, Indonesian subtitles → render with the presenter (lips follow the voice: a paid LatentSync clip per presenter slide), logos, subtitles, outro. See docs/VIDEO_STUDIO.md and docs/VIDEO_QA_ROUND_4.md |
 | 7 Build quizzes and the final assessment | choose the number of questions and the difficulty mix, add notes; edit, add or rewrite any question; create each final part with its format and notes, edit its brief, lecturer guide and rubric; approve | quality rules of guide 05_1, an independent AI check of every answer, quality checks; final parts as student brief + lecturer-only guide + rubric (or an online quiz), adding up to the final weight |
 | 8 Package and deliver | download packages, send for quality review | student / lecturer / production zips; the student zip is refused if answer keys or lecturer notes leak |
 
@@ -72,8 +72,9 @@ is lost then ("This course does not exist"). Two ways to keep them:
    container image. To show Prof. Arman and Hermawan Kartajaya on a hosted copy, copy the prepared clips from your own
    computer into the private bucket once: start the app locally so it prepares them (`server-data/library/presenters`),
    then run `node scripts/push-presenters.mjs <file-with-the-bucket-keys>` (a file outside the repository with
-   `RACIKILMU_S3_*` lines and a key with write access). The hosted app picks them up at its next start. Lip-sync stays off:
-   the presenter is a short repeating clip with several poses.
+   `RACIKILMU_S3_*` lines and a key with write access). The hosted app picks them up at its next start. Lip-sync is on by
+   default and is a paid fal call for each presenter slide; set `LIPSYNC_ENGINE=none` on a copy that should not pay it
+   (the presenter is then a short repeating clip with several poses).
 2. **A Render persistent disk (paid plan).** Mount it, set `RACIKILMU_DATA` to the mount path and `RACIKILMU_DURABLE_DISK=1`.
 
 Without either, the app shows a warning, and every browser keeps a copy of each course it opened: the home page

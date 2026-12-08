@@ -1,25 +1,38 @@
 /**
  * Video geometry shared by the editor preview and the final render, so what the lecturer
  * sees on the canvas is what ffmpeg draws (frame: 1920x1080).
- * Benchmark: Module 10/11 master combiner (avatar 750x800 at x=1260 / -60, y=280; bust 780x780 at y=300).
+ * Benchmark: Module 10/11 master combiner (avatar 750x800 at x=1260 / -60, y=280). Its 780 px close-up was too soft,
+ * so the close-up here is 640 px, standing on the bottom edge and fully inside the frame.
  */
 import type { Slide, SlideItem, SlideLayout, SubtitleStyle, VideoStyle } from './course.ts';
 
 export const W = 1920;
 export const H = 1080;
-export const WPM = 109;               // MiniMax rate measured on Module 6 V1A at speed 1.0 (115), times 0.95 for Prof. Arman's calmer default speed; re-measure on a test clip
-export const PAD = 0.6;               // breathing space after each slide (seconds)
+export const WPM = 109;               // length estimate only. Modules 10/11 spoke 115-117 words a minute at speed 1.0; one app clip spoke 137 at 0.95. Re-measure on a clip at Prof. Arman's current speed
+export const LEAD = 0.5;              // the slide is on screen this long before the voice starts (seconds)
+export const PAD = 0.9;               // and stays this long after it ends, so the last subtitle can be read
 
 export const AVATAR_BOX = {
   waist: { w: 750, h: 800, right: { x: 1260, y: 280 }, left: { x: -60, y: 280 } },
-  bust: { w: 780, h: 780, right: { x: 1260, y: 300 }, left: { x: -40, y: 300 } },
+  bust: { w: 640, h: 640, right: { x: 1280, y: 440 }, left: { x: 0, y: 440 } },
 } as const;
-/** Bust framing = this square of the 720x768 waist-up loop, scaled to 780x780. */
+/** Bust framing = this square of the 720x768 waist-up loop, scaled to the close-up box. */
 export const BUST_CROP = { x: 90, y: 30, size: 540, src: { w: 720, h: 768 } } as const;
 
-export const SUB_SIZE = { s: 28, m: 32, l: 40 } as const;
-/** Bottom band at y 930: the player controls cover the last ~90 px of a 1080-pixel frame (brief 03 §3.2). */
-export const SUB_PRESETS = { bottom: 930, top: 85 } as const;
+/** Where a one-hand gesture reaches in the filmed loop, as the viewer sees it. */
+const HAND_SIDE: Record<string, 'left' | 'right'> = { 'arman/point_up': 'left', 'arman/explain_one': 'right' };
+/** Mirror the presenter when the hand would reach to the edge of the screen instead of to the slide. */
+export const mirrorPresenter = (presenter: string, pose: string, side: 'left' | 'right' | 'none') => side !== 'none' && HAND_SIDE[`${presenter}/${pose}`] === side;
+
+export const SUB_SIZE = { s: 28, m: 34, l: 42 } as const;
+/**
+ * Bottom: the box ends about 25 px above the edge, lower than Modules 10 and 11 had it (y 1025), on the user's request of
+ * 8 December 2026. It was 930 so that a video player's control bar would not cover it (brief 03 §3.2); while the bar is
+ * showing, it now can.
+ */
+export const SUB_PRESETS = { bottom: 1020, top: 85 } as const;
+/** Bottom places of earlier versions: a course that saved one of them follows the current bottom place. */
+export const OLD_SUB_BOTTOMS: readonly number[] = [930, 990, 995];
 
 export interface Box { x: number; y: number; w: number; h: number }
 /** Where slide content may go: away from the presenter and the subtitle band. */
@@ -27,7 +40,8 @@ export function contentBox(side: 'left' | 'right' | 'none', subs: SubtitleStyle)
   const x = side === 'right' ? 70 : side === 'left' ? 700 : 130;
   const w = side === 'none' ? 1660 : 1150;
   let top = 60; let bottom = 1030;
-  if (subs.burnIn) { if (subs.y >= 540) bottom = Math.min(bottom, subs.y - 70); else top = Math.max(top, subs.y + 70); }
+  const room = Math.max(70, SUB_SIZE[subs.size] * 2); // half of a two-line subtitle box
+  if (subs.burnIn) { if (subs.y >= 540) bottom = Math.min(bottom, subs.y - room); else top = Math.max(top, subs.y + room); }
   return { x, y: top, w, h: bottom - top };
 }
 /** Where an AI picture sits inside the content box (16:9, centred). */
@@ -40,8 +54,29 @@ export function pictureBox(side: 'left' | 'right' | 'none', subs: SubtitleStyle)
 
 const wordsOf = (s: string) => (s.trim() ? s.trim().split(/\s+/).length : 0);
 export const estSec = (s: Slide) => Math.max(3, wordsOf(s.narration) / (WPM / 60));
-/** Seconds a slide is on screen: its recorded speech (or an estimate) plus a short pause. */
-export const slideDur = (s: Slide) => Math.max(3, (s.audioSec || estSec(s)) + PAD);
+/** Seconds a slide is on screen: a short lead-in, its recorded speech (or an estimate), then a pause. */
+export const slideDur = (s: Slide) => Math.max(3, LEAD + (s.audioSec || estSec(s)) + PAD);
+
+/** The partner logos' left edge (bottom right), with a little air. */
+const LOGO_EDGE = 1434;
+/** What the studio says about the presenter, by whether lip-sync will run. */
+export const presenterNote = (lipSync: boolean) => (lipSync
+  ? 'The presenter is a short repeating clip. When the video is put together, the lips follow the voice (paid lip-sync, one clip for each slide with the presenter).'
+  : 'The presenter is a short repeating clip; the mouth does not move with the voice.');
+/** Minutes to wait for the lip-sync clips, made one after another: one real clip of 32 seconds took 7 (8 December 2026). */
+export const lipSyncWaitMin = (clips: number) => clips * 6;
+/** Segoe UI's em as a share of its line height: libass sizes a font by the line height, CSS by the em. */
+const EM = 2048 / 2724;
+/** CSS that draws a subtitle at the size the video does (the canvas is the 1920 × 1080 frame). */
+export const subtitlePreview = (size: number) => ({ fontSize: Math.round(size * EM * 10) / 10, lineHeight: `${size}px`, padding: Math.round(size * 0.36) });
+/** A long line at the very bottom (`chars` of it, in `size` px) moves its centre left as far as it needs to miss the logos. */
+export const clearOfLogos = (cx: number, y: number, chars: number, size: number) => {
+  const half = Math.ceil((chars * size * 0.44) / 2 + size * 0.36); // Segoe UI bold in libass: about 0.43 of the size a character
+  return chars && y >= 960 ? Math.min(cx, LOGO_EDGE - half) : cx;
+};
+/** Where a subtitle box is centred (1920 px frame): moved away from the presenter when both are in the lower half. */
+export const subtitleCentre = (side: 'left' | 'right' | 'none', y: number, chars = 0, size: number = SUB_SIZE.l) =>
+  clearOfLogos(y < 540 || side === 'none' ? 960 : side === 'right' ? 900 : 1020, y, chars, size);
 
 /** Sensible layout when nobody has chosen one. */
 export function defaultLayout(s: Slide): SlideLayout {
@@ -69,7 +104,7 @@ export function recommendedStyle(): VideoStyle {
     mode: 'html', presenter: 'arman',
     voice: { ...PRESET_VOICES.arman },
     subtitles: { burnIn: true, y: SUB_PRESETS.bottom, size: 'l', box: 'dark' },
-    overlays: [{ id: 'logo1', assetId: 'brand_strip', x: 1442, y: 12, w: 478, opacity: 1, hideOnTitle: false }],
+    overlays: [{ id: 'logo1', assetId: 'brand_strip', x: 1442, y: 1007, w: 478, opacity: 1, hideOnTitle: false }], // flush bottom right, as in Module 11
     outro: true, setupDone: false,
   };
 }
@@ -93,13 +128,13 @@ export function cueTimes(labels: string[], narration: string, dur: number): numb
   const even = revealTimes(labels.length, dur);
   if (labels.length < 2 || !narration.trim()) return even;
   const tokens = narration.split(/\s+/).map(stem);
-  const speak = Math.max(1, dur - PAD);
+  const speak = Math.max(1, dur - LEAD - PAD);
   let from = 0;
   const found = labels.map((l) => {
     const keys = l.split(/\s+/).map(stem).filter((k) => k.length >= 4 && !STOP.has(k));
     if (!keys.length) return NaN;
     for (let i = from; i < tokens.length; i++) {
-      if (keys.some((k) => tokens[i].startsWith(k.slice(0, Math.min(k.length, 5))))) { from = i + 1; return (i / tokens.length) * speak - 0.3; }
+      if (keys.some((k) => tokens[i].startsWith(k.slice(0, Math.min(k.length, 5))))) { from = i + 1; return LEAD + (i / tokens.length) * speak - 0.3; }
     }
     return NaN;
   });
@@ -127,7 +162,7 @@ export function cueTimesBySentence(labels: string[], lines: { en: string }[] | u
   const found = labels.map((l) => {
     const keys = l.split(/\s+/).map(stem).filter((k) => k.length >= 4 && !STOP.has(k));
     if (!keys.length) return NaN;
-    for (let i = from; i < lines.length; i++) if (toks[i].some((t) => keys.some((k) => t.startsWith(k.slice(0, Math.min(k.length, 5)))))) { from = i; return times[i].a + 0.2; }
+    for (let i = from; i < lines.length; i++) if (toks[i].some((t) => keys.some((k) => t.startsWith(k.slice(0, Math.min(k.length, 5)))))) { from = i; return LEAD + times[i].a + 0.2; }
     return NaN;
   });
   if (found.filter((x) => Number.isFinite(x)).length < Math.ceil(labels.length / 2)) return cueTimes(labels, narration || lines.map((l) => l.en).join(' '), dur);
@@ -160,9 +195,17 @@ export function presenterGaps(slides: Slide[], poseIds: string[], presenter: str
 
 /* -------------------------------- lip-sync -------------------------------- */
 
-/** The lip-sync engine the server offers (LIPSYNC_ENGINE in .env). Only LatentSync is built in. */
+/** The lip-sync engine the server offers: LatentSync, on unless LIPSYNC_ENGINE in .env says otherwise ("none"). */
 export type LipSyncEngine = 'latentsync' | 'none';
-export const asLipSyncEngine = (v: unknown): LipSyncEngine => (String(v ?? '').trim().toLowerCase() === 'latentsync' ? 'latentsync' : 'none');
+export const asLipSyncEngine = (v: unknown): LipSyncEngine => (['', 'latentsync'].includes(String(v ?? '').trim().toLowerCase()) ? 'latentsync' : 'none');
+/** fal's list price for LatentSync (https://fal.ai/models/fal-ai/latentsync/llms.txt, read 7 December 2026). */
+export const LIPSYNC_PRICE = { clip: 0.2, upToSec: 40, perSec: 0.005 } as const;
+/** Estimated dollars for `clips` lip-sync clips that together last `seconds`. */
+export const lipSyncUsd = (clips: number, seconds: number) => {
+  if (!clips) return 0;
+  const each = seconds / clips;
+  return Math.round(clips * (each <= LIPSYNC_PRICE.upToSec ? LIPSYNC_PRICE.clip : each * LIPSYNC_PRICE.perSec) * 100) / 100;
+};
 /** Seconds of silence after the speech: LatentSync works in fixed chunks and cuts the last syllable without it (guide 03_5). */
 export const LIPSYNC_TAIL = 1.5;
 /** Whether this video's presenter gets lip-synced clips: an engine is set, a presenter is chosen, the lecturer did not switch it off. */
@@ -202,7 +245,7 @@ export function videoUnits(v: { slides: Slide[] }, style: VideoStyle, engine: Li
     pictures,
     subtitleCalls: v.slides.some((s) => !s.subtitle) || voiceSlides.length ? 1 : 0,
     lipSyncClips: lips.length,
-    lipSyncSec: Math.round(lips.reduce((a, s) => a + (s.audioSec || estSec(s)) + LIPSYNC_TAIL, 0)),
+    lipSyncSec: Math.round(lips.reduce((a, s) => a + LEAD + (s.audioSec || estSec(s)) + LIPSYNC_TAIL, 0)),
   };
 }
 /** Rough units for a video that has no plan yet (from the course's length setting). */

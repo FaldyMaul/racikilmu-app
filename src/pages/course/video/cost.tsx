@@ -1,10 +1,12 @@
 /**
  * What making a video uses and costs. Free steps run on this computer; paid steps are AI calls through fal.ai.
  * Money is shown only when it is known: text calls use what this course actually paid per call so far;
- * voice clips, AI pictures and lip-sync use the rates the lecturer put in .env (no guessed prices).
+ * voice clips and AI pictures use the rates the lecturer put in .env (no guessed prices); lip-sync uses fal's
+ * published price unless .env gives another.
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { Captions, Clapperboard, Cpu, Film, Image as ImageIcon, LayoutTemplate, Mic, ScanFace, Sparkles } from 'lucide-react';
+import { LIPSYNC_PRICE, lipSyncUsd, lipSyncWaitMin } from '../../../../shared/video.ts';
 import { api } from '../../../store/app';
 
 export interface Prices { textPerCall: number | null; voicePer1kChars: number | null; imageEach: number | null; lipSyncPerMin?: number | null }
@@ -40,10 +42,10 @@ export function costRows(o: {
     const n = o.lipSyncClips; const min = Math.max(1, Math.round((o.lipSyncSec ?? 0) / 6) / 10);
     rows.push(o.lipSyncTest
       ? { icon: <ScanFace />, what: `Make ${n} stand-in presenter clip${n > 1 ? 's' : ''} (lip-sync test mode)`, detail: 'On this computer. The lips do not move in test mode.', paid: false, usd: 0, when: 'after' }
-      : { icon: <ScanFace />, what: `Move the presenter’s lips with the voice (${n} clip${n > 1 ? 's' : ''})`, detail: `LatentSync lip-sync, about ${min} min of presenter video`, paid: true, usd: p?.lipSyncPerMin != null ? (p.lipSyncPerMin * (o.lipSyncSec ?? 0)) / 60 : null, when: 'after' });
+      : { icon: <ScanFace />, what: `Move the presenter’s lips with the voice (${n} clip${n > 1 ? 's' : ''})`, detail: `LatentSync lip-sync, about ${min} min of presenter video; $${LIPSYNC_PRICE.clip.toFixed(2)} a clip up to ${LIPSYNC_PRICE.upToSec} seconds (fal list price)`, paid: true, usd: p?.lipSyncPerMin != null ? (p.lipSyncPerMin * (o.lipSyncSec ?? 0)) / 60 : lipSyncUsd(n, o.lipSyncSec ?? 0), when: 'after' });
   }
   if (o.subtitles) rows.push({ icon: <Captions />, what: 'Translate the Indonesian subtitles', detail: 'AI text, 1 call', paid: true, usd: p?.textPerCall ?? null, when: 'after' });
-  rows.push({ icon: <Film />, what: `Put the video together${o.presenter !== 'none' ? ' with the presenter' : ''}`, detail: 'On this computer, a few minutes', paid: false, usd: 0, when: 'after' });
+  rows.push({ icon: <Film />, what: `Put the video together${o.presenter !== 'none' ? ' with the presenter' : ''}`, detail: o.lipSyncClips && !o.lipSyncTest ? `On this computer; allow about ${lipSyncWaitMin(o.lipSyncClips)} minutes while the lip-sync clips are made` : 'On this computer, a few minutes', paid: false, usd: 0, when: 'after' });
   return rows;
 }
 
@@ -72,7 +74,7 @@ export function CostTable({ rows, split = true }: { rows: CostRow[]; split?: boo
         );
       })}
       <p className="cost-total">
-        {known ? <><b>{money(total) ?? '$0'}</b> in AI costs for this video.</> : <>Paid steps are AI calls through fal.ai. Prices for voice, pictures and lip-sync are not set; add <code>RACIKILMU_PRICE_VOICE_PER_1K_CHARS</code>, <code>RACIKILMU_PRICE_IMAGE</code> and <code>RACIKILMU_PRICE_LIPSYNC_PER_MIN</code> to <code>.env</code> to see them in dollars.</>}
+        {known ? <><b>{money(total) ?? '$0'}</b> in AI costs for this video.</> : <>Paid steps are AI calls through fal.ai. Prices for voice and pictures are not set; add <code>RACIKILMU_PRICE_VOICE_PER_1K_CHARS</code> and <code>RACIKILMU_PRICE_IMAGE</code> to <code>.env</code> to see them in dollars.</>}
       </p>
     </div>
   );

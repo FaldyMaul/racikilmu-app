@@ -15,7 +15,7 @@ a lecturer can change.
 | **Presenter** | Prof. Arman (4 gestures) · Hermawan Kartajaya (3 gestures) · No presenter | Prof. Arman | `projects/assets/avatar_loop/*.mp4` |
 | **Presenter per slide** | Left · Right · None; Waist-up · Close-up; gesture | None on title/summary, then alternate right/left; close-up for one number or quote; gesture follows the slide | M11 storyboard `avatar.position/framing_mode` |
 | **Voice** | Prof. Arman voice · Hermawan Kartajaya voice · 12 general MiniMax voices · custom voice made from a recording | The presenter's own voice | `Voiceb2cbdef81790612411`, `Voice121a46c21790779388` (speed 0.9, timbre +25) |
-| **Subtitles** | In the picture or file only; drag anywhere vertically, or Bottom/Top; Small/Medium/Large; Dark box/Light box/Outline | Bottom centre, medium, dark box | M10 Agent 5: centred, Segoe UI 32 bold, translucent black box at y≈995 |
+| **Subtitles** | In the picture or file only; drag anywhere vertically, or Bottom/Top; Small/Medium/Large; Dark box/Light box/Outline | Bottom, large (42 px), dark box ending at y 1050–1055, moved slightly away from the presenter | M10 Agent 5: centred, Segoe UI 32 bold, translucent black box at y≈995 |
 | **Logos and pictures** | Built-in logos (partner strip, ITS, MB ITS, PSPI-KP, MarkPlus) or uploads; drag, resize, corner snap, transparency, hide on title | Partner strip bottom right, 478 px wide | `brand_logo_v4.png` 478×73 at x=1442, y=1007 |
 | **Ending** | Closing logo animation on/off | On | `closing_logo_v4.mp4` (3.07 s) |
 | **Scope** | All videos in the course, or only this video | All videos | — |
@@ -57,7 +57,7 @@ again”, and its approval is reset.
 
 | Change | Why |
 |---|---|
-| LatentSync lip-sync is back on when `LIPSYNC_ENGINE=latentsync` (5 December 2026, see §12); the video2x upscale is still off | Lip-sync was off on request in round 1, so the mouth did not follow the voice (pilot feedback PT-0026). The upscale needs a local video2x install, which is not set up. |
+| LatentSync lip-sync is back on when `LIPSYNC_ENGINE=latentsync` (5 December 2026, see §12); the presenter loop is upscaled with video2x since 7 December 2026 (§14) | Lip-sync was off on request in round 1, so the mouth did not follow the voice (pilot feedback PT-0026). The upscale uses the local copy in `../tools/video2x`; hosts without it use the 720×768 loop. |
 | Chroma key `chromakey=…:0.11:0.05` + despill 0.25 instead of `colorkey=0x14a045:0.25:0.02` + despill 0.5 | The Module 10 key was tuned on upscaled lip-sync clips; on the raw loops it ate into Prof. Arman's shiny blue suit (blocky grey patches). Compared side by side on suit and hair edges. |
 | Hermawan loops scaled to 72 % on matching green | His loops are 1080×1920 and filmed closer; without this he looked about 40 % larger than Prof. Arman. |
 | Speech model stays `fal-ai/minimax/speech-2.8-turbo` | Same model as the course; it accepts Hermawan's `voice_modify` settings (checked). |
@@ -276,13 +276,13 @@ Set up (Start.tsx): slides · presenter and voice · worked example look · subt
 Asked by the user: switch on every presenter feature for the next module, without running any paid step now.
 
 - **Presenter:** on by default (decision D2). `CourseProfile.presenter` is now `true` for new courses; the new-course page says Prof. Arman presents the videos. Each video can still choose "No presenter".
-- **Lip-sync (LatentSync on fal):** on when `.env` has `LIPSYNC_ENGINE=latentsync` and the video's "Lips follow the voice" switch (Look › Presenter, `VideoStyle.lipSync`) is not off.
-  - When the video is put together (`assemble` → `makeLipSync` in `server/video.ts`), each slide that shows the presenter gets one clip from `fal-ai/latentsync`: the slide's gesture loop (720×768, 25 fps) and its voice with 1.5 s of silence after it (`LIPSYNC_TAIL`; LatentSync cuts the last syllable without it, guide `03_5_AVATAR_GENERATION.md`). Input: `video_url`, `audio_url`, `guidance_scale` 1.0, `loop_mode` pingpong, `seed` 42.
+- **Lip-sync (LatentSync on fal):** on by default since 7 December 2026 (`LIPSYNC_ENGINE=none` switches it off), when the video's "Lips follow the voice" switch (Look › Presenter, `VideoStyle.lipSync`) is not off.
+  - When the video is put together (`assemble` → `makeLipSync` in `server/video.ts`), each slide that shows the presenter gets one clip from `fal-ai/latentsync`: the slide's gesture loop (720×768, 25 fps) and its voice with 1.5 s of silence after it (`LIPSYNC_TAIL`; LatentSync cuts the last syllable without it, guide `03_5_AVATAR_GENERATION.md`). Input: `video_url`, `audio_url`, `guidance_scale` 1.5, `loop_mode` pingpong, `seed` 42.
   - Files go to fal through its file storage (`uploadFile` in `server/fal.ts`: ask for an upload address, then PUT the bytes).
   - The clip is kept as `lipsync_NN.mp4` with `Slide.lipSync` (key = mode, presenter/gesture, voice-file hash) and made again only when the voice or the gesture changes.
   - In the master pass each clip is keyed, framed, moved to its slide's start (`setpts=PTS-STARTPTS+start/TB`) and shown only during the slide (`lipSyncOverlay` in `shared/video.ts`, `eof_action=pass`). Slides without a clip keep the plain loop.
   - A failed clip stops the build with the slide number and how to build without lip-sync (no silent switch back).
-  - Cost: one paid call per presenter slide (about 6 per 5-minute video). The cost table shows "Move the presenter's lips with the voice (N clips)" with the minutes of presenter video; dollars only when `RACIKILMU_PRICE_LIPSYNC_PER_MIN` is set.
+  - Cost: one paid call per presenter slide (about 6 per 5-minute video). The cost table shows "Move the presenter's lips with the voice (N clips)" with the minutes of presenter video and the dollars: fal's list price, $0.20 a clip up to 40 seconds and then $0.005 a second (`lipSyncUsd`), or `RACIKILMU_PRICE_LIPSYNC_PER_MIN` when set. The same price is written under the lip-sync switch.
 - **Test mode (free):** `RACIKILMU_LIPSYNC_TEST=1` makes stand-in clips on this computer instead (the loop cut to the speech; lips do not move), so the whole build path can be tested without paying. The built video records `built.lipSync` as `latentsync`, `test` or `off`.
 
 **Checked (no paid call made):** unit tests in `shared/video.test.ts` (engine, on/off, which slides need a clip, re-make after a new voice or gesture, cost units, the overlay filter). A free render on this computer put a stand-in clip made from Prof. Arman's real loop through the app's own filter lines: presenter pixels in the presenter box 0 % before the slide, 35 % and 34 % during it, 0 % after; the green key was clean.
@@ -299,4 +299,49 @@ Found in the brief 10 test run, fixed in code:
 - **The video retold the reading's example.** V1A told the reading's opening case again in other words (the same 200 catering packs and Rp30 juta). The five-word overlap check stayed at 7%, because the words were different.
   - The storyboard prompt now lists the distinctive numbers of the reading's examples and asks for a different case, with other people and other numbers (`caseNumbers` in `shared/narration.ts`).
   - The new storyboard check `same_case` ("The video has its own case") flags a video that uses two of those numbers, or one number with one of the reading's names (a second run told the reading's "online shop in Bandung, Rp80 juta" again). Years and counts under 10 are not counted.
-  - The NUMBERS rule no longer forces the reading's numbers: facts and statistics still come only from the sources, but a situation introduced with "Imagine…" may use simple round numbers of its own.
+  - The NUMBERS rule no longer forces the reading's numbers: facts and statistics still come only from the sources, but a practice situation (an everyday story; before 2026-12-07 introduced with "Imagine…") may use simple round numbers of its own.
+
+## 14. Subtitle timing, slide pauses and the presenter upscale (7 December 2026)
+
+Speech (MiniMax) and loudness are unchanged (−16 LUFS per channel, about −13 LUFS for the stereo file).
+
+**Slide timing.** The slide appears 0.5 s before the voice starts (`LEAD`) and stays 0.9 s after it ends (`PAD`, was 0.6). The voice track, subtitles, reveal times, studio preview and lip-sync input all use the same lead.
+
+**Sentence times.** fal's MiniMax endpoint returns no timestamps, so whisper.cpp (MIT licence, model `base.en`) listens to each clip on this computer (`server/whisper.ts`). The heard words are only matched to the known script (`wordSentenceTimes`): a sentence starts where its first word is heard, and a pause beside that point gives the exact edge. Settings: `RACIKILMU_WHISPER=0` (off), `RACIKILMU_WHISPER_DIR` (default `../tools/whisper`). Without it (hosted server, low-memory mode, a non-English voice, or under 60% of the words recognised), `sentenceTimes` matches the boundaries to the pauses; that is an estimate and can take a pause after a colon for a sentence end. `slide.timing` records `words`, `silence` or `share`.
+
+**Look.** White Segoe UI bold on one translucent box that hugs the words (libass BorderStyle 4), centred, at most two lines of 50 characters (was 42), moved slightly away from the presenter; a long bottom line moves left to miss the logos. Large is 42 px (was 40, 46, then 50) and medium 34 px (was 32) on the 1920×1080 frame; slide content leaves room for two lines. A line does not end on a conjunction, preposition, article, negation or helper word. Sources: [Netflix timing](https://partnerhelp.netflixstudios.com/hc/en-us/articles/360051554394-Timed-Text-Style-Guide-Subtitle-Timing-Guidelines), [Netflix Indonesian](https://partnerhelp.netflixstudios.com/hc/en-us/articles/216009727-Indonesian-Timed-Text-Style-Guide), [DCMP Captioning Key](https://dcmp.org/captioningkey/print). Neither gives a font size; the user set it by watching samples (50 px was too big). Bottom is y 1020, so the box ends about 25 px above the edge (§15).
+
+**Where a subtitle changes** (8 December 2026): a whole sentence stays one subtitle when it fits two lines, for up to 10 s (was 7); a longer one is cut after a comma, else before a word that opens a clause, else before a preposition. This is longer than Netflix's 2 × 42 and 7 s, on the user's request.
+
+**Reading time** (`buildCues`):
+- a subtitle stays up to 1 s after its sentence;
+- two subtitles are 2 frames apart, and a gap under 0.5 s is closed to 2 frames;
+- a subtitle that is too fast (over 17 characters a second) stays longer, and the next may start up to 0.5 s later;
+- no subtitle passes the end of its slide.
+
+Times are read from the audio again at every build, so videos voiced earlier get these rules when they are made again.
+
+**Presenter** (`server/upscale.ts`). The green-screen loop is upscaled to 1440×1536 with video2x (`libplacebo`, shader `anime4k-v4-a+a`) before keying, once per gesture, and kept beside the loop. Lip-synced clips are upscaled the same way, then keyed and sized into one small clip per slide before the final pass. Settings: `RACIKILMU_UPSCALE=0` (off), `RACIKILMU_UPSCALE_SHADER`, `RACIKILMU_VIDEO2X`. `built.presenterSize` records which size a video used.
+
+## 15. The Module 11 setup is the default (7 December 2026)
+
+Source: `projects/module-11/storyboard_guides` and the week scripts. `server/house_style.test.ts` holds these values.
+
+| | Setting | Same as Module 11 |
+|---|---|---|
+| Voice | `fal-ai/minimax/speech-2.8-turbo`, `Voiceb2cbdef81790612411`, speed 0.92 (set by the user after trying 1.0, 0.95 and 0.85), 44.1 kHz at 256 kbps, normalisation −18 / 8 / −0.5; breath tags and a leading "um" removed; 20 ms fade-in | yes, except the speed (and mp3 instead of flac) |
+| Lip-sync | `fal-ai/latentsync`, guidance 1.5 (was 1.0), ping-pong, 1.5 s tail | yes. Module 11 also sent `num_inference_steps`, which the model does not accept |
+| Presenter | the four `Arman_*.mp4` loops, crop 720×768, waist 750×800 at the same positions, upscaled 2× with `anime4k-v4-a+a` | yes |
+| Close-up | 640×640 (was 780×780, too soft), standing on the bottom edge at x 1280 or 0, fully inside the frame | no, on request |
+| One-hand gestures | mirrored when the hand would reach to the edge of the screen ("Making a point" on the left, "Explaining" on the right), in the preview and the video (`mirrorPresenter`) | new |
+| Keying | `chromakey` 0.11 | no: Module 11's `colorkey` 0.25 made the suit see-through when reproduced here |
+| Logos | partner strip 478 px, flush bottom right (x 1442, y 1007); was top right | yes |
+| Closing | `closing_logo_v4.mp4`, 3.07 s, silent | yes (already) |
+| Loudness | −16 LUFS on the mono voice, about −13 LUFS for the finished stereo file | no: kept on request (a finished Module 11 video measures −20.3) |
+| Subtitles | 42 px, bottom y 1020, box ending at y 1050–1055 | no, on request: lower than their y 1025 (Modules 10 and 11 are identical), and they used 32 px, and five students called subtitles of that size too small (PT-0178, PT-0398, PT-0581, PT-0592, PT-0599). The player's control bar can cover this band while it shows (it was y 930 to avoid that, brief 03 §3.2) |
+
+Existing courses keep the logo place and any subtitle position the lecturer chose; one that saved an old default (y 930, 990 or 995) moves to y 1020, and a course still on the first default (y 995, Medium) moves to Large too. The new large size, close-up and mirroring apply when a video is made again. A voice already recorded keeps its old speed until it is recorded again (paid).
+
+**Translation, canvas and waiting time (8 December 2026).** New subtitle translations are asked to be short (every fact kept, about as long as the English sentence, under 100 characters; not yet run). The studio canvas draws subtitles at the video's size (`subtitlePreview`: libass sizes a font by its line height). With lip-sync on, the app says to allow about 6 minutes a clip. Consolidated report: `pilot-feedback/REPORT_VIDEO_BUILDER_2026-12-08.md`.
+
+**First real lip-sync clip (8 December 2026, one slide, approved by the user).** Arman's voice (30.3 s, 68 words, about 135 a minute) and one `fal-ai/latentsync` clip with the close-up, mirrored "Making a point" gesture. In still frames the mouth opens and closes with the speech, and the upscaled, keyed clip has clean edges with no green fringe. Not checked by ear: whether the lips match the sounds. fal took 7 minutes for the clip; the app now waits up to 30 minutes (was 15).

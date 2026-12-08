@@ -113,18 +113,35 @@ export async function image(doc: CourseDoc, prompt: string, file: string) {
 export interface VoiceSpec { id: string; speed?: number; modify?: { pitch: number; intensity: number; timbre: number } }
 
 /**
+ * The speech request, with the settings of the Module 11 videos (storyboard guide, agent 4): breath tags, a leading
+ * pause mark and a leading "um" are removed first, because the voice acts them out. The final video is levelled again
+ * to the app's own loudness, so `normalization_setting` only evens the clips.
+ */
+export function speechInput(text: string, voice: VoiceSpec): Record<string, unknown> {
+  const prompt = text
+    .replace(/\((?:breath|sighs?|gasps?|clear-throat|cough|laughs?)\)/gi, ' ')
+    .replace(/^(\s*<#[0-9.]+#>\s*)+/, '')
+    .replace(/^(?:a+h+|u+h+|u+m+|er+)\b[,\s]*/i, '')
+    .replace(/\s{2,}/g, ' ').trim();
+  return {
+    prompt,
+    voice_setting: { voice_id: voice.id, speed: voice.speed ?? 1, vol: 1, pitch: 0 },
+    audio_setting: { format: 'mp3', sample_rate: 44100, bitrate: 256000, channel: 1 },
+    normalization_setting: { enabled: true, target_loudness: -18, target_range: 8, target_peak: -0.5 },
+    language_boost: 'English',
+    ...(voice.modify ? { voice_modify: voice.modify } : {}),
+  };
+}
+
+/** The lip-sync request: guidance 1.5 and a ping-pong loop, as for Module 11; a fixed seed so a retry looks the same. */
+export const lipSyncInput = (videoUrl: string, audioUrl: string) => ({ video_url: videoUrl, audio_url: audioUrl, guidance_scale: 1.5, loop_mode: 'pingpong', seed: 42 });
+
+/**
  * Speak a text with the chosen voice. No silent fallback: if the chosen voice fails,
  * the error is shown, because a different voice would change the lecturer's identity.
  */
 export async function speech(doc: CourseDoc | null, text: string, file: string, voice: VoiceSpec): Promise<number> {
-  const input: Record<string, unknown> = {
-    prompt: text,
-    voice_setting: { voice_id: voice.id, speed: voice.speed ?? 1, vol: 1, pitch: 0 },
-    audio_setting: { sample_rate: 44100, format: 'mp3', channel: 1 },
-    language_boost: 'English',
-  };
-  if (voice.modify) input.voice_modify = voice.modify;
-  const res = await queueRun(SETTINGS.speechModel, input, 240_000);
+  const res = await queueRun(SETTINGS.speechModel, speechInput(text, voice), 240_000);
   const url = res.audio?.url;
   if (!url) throw new AiError('The speech service returned no audio');
   await download(url, file);
@@ -159,7 +176,8 @@ export async function uploadFile(file: string, contentType: string): Promise<str
  */
 export async function lipSync(doc: CourseDoc | null, video: string, audio: string, outFile: string) {
   const [videoUrl, audioUrl] = await Promise.all([uploadFile(video, 'video/mp4'), uploadFile(audio, 'audio/wav')]);
-  const res = await queueRun(SETTINGS.lipSyncModel, { video_url: videoUrl, audio_url: audioUrl, guidance_scale: 1.0, loop_mode: 'pingpong', seed: 42 }, 900_000);
+  // 30 minutes: a 32 s clip took 7 (8 December 2026), and giving up early would pay for a clip that is then thrown away
+  const res = await queueRun(SETTINGS.lipSyncModel, lipSyncInput(videoUrl, audioUrl), 1_800_000);
   const url = res.video?.url;
   if (!url) throw new AiError('The lip-sync service returned no video');
   await download(url, outFile);

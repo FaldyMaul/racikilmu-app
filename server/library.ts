@@ -3,7 +3,7 @@
  *
  * Benchmark: Module 10/11 video builders (projects/module-1x/.../render_video_*_master.py):
  *   green-screen loop 720x1280 → crop 720x768 (upper body) → ping-pong loop → colour key + despill
- *   → 750x800 waist-up at x=1260 (right) / x=-60 (left), y=280; bust 780x780 at y=300.
+ *   → 750x800 waist-up at x=1260 (right) / x=-60 (left), y=280; bust 640x640 standing on the bottom edge (x=1280 / 0).
  * Lip-sync (LatentSync on fal) is on when LIPSYNC_ENGINE=latentsync: each presenter slide gets a clip whose lips follow
  * the voice (server/video.ts makeLipSync); with it off, or for "No presenter", the loop plays as it is.
  *
@@ -41,7 +41,7 @@ export interface Presenter {
 export const PRESENTERS: Record<PresenterId, Presenter> = {
   arman: {
     id: 'arman', name: 'Prof. Arman', title: 'Lead lecturer',
-    voice: { id: 'Voiceb2cbdef81790612411', speed: 0.95, label: 'Prof. Arman voice' },
+    voice: { id: 'Voiceb2cbdef81790612411', speed: 0.92, label: 'Prof. Arman voice' },
     key: '0x19A54A',
     norm: 'scale=720:1280:flags=lanczos',
     poses: [
@@ -69,7 +69,8 @@ export const PRESENTERS: Record<PresenterId, Presenter> = {
 /** Waist-up and bust framings (overlay box in the 1920x1080 frame). */
 export const FRAMES = {
   waist: { ...AVATAR_BOX.waist, filter: 'scale=750:800:flags=lanczos' },
-  bust: { ...AVATAR_BOX.bust, filter: 'crop=540:540:90:30,scale=780:780:flags=lanczos' },
+  // as fractions of the width, so the same framing works on the 720×768 loop and its 1440×1536 upscale
+  bust: { ...AVATAR_BOX.bust, filter: `crop=iw*540/720:iw*540/720:iw*90/720:iw*30/720,scale=${AVATAR_BOX.bust.w}:${AVATAR_BOX.bust.h}:flags=lanczos` },
 } as const;
 
 /**

@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Banknote, BookOpen, Building2, Calculator, ChartLine, Check, CircleCheck, Clock, Coins, Copy, Flag, Handshake, Image as ImageIcon, Layers, LayoutTemplate, Lightbulb, Mic, Pause, Play, Plus, Receipt, Rocket, RotateCcw, Scale, Search, ShieldCheck, Sparkles, Store, Target, Trash2, TrendingDown, TrendingUp, TriangleAlert, Upload, UserX, Users, Wallet, Wand2, X, type LucideIcon } from 'lucide-react';
 import type { AssetDoc, CourseDoc, OverlayItem, PresenterId, Slide, SlideItem, VideoDoc, VideoStyle, VoiceChoice } from '../../../../shared/course.ts';
-import { SUB_PRESETS, WPM, defaultLayout, itemsOf, lipSyncOn } from '../../../../shared/video.ts';
+import { LIPSYNC_PRICE, SUB_PRESETS, WPM, defaultLayout, itemsOf, lipSyncOn, lipSyncUsd, videoUnits } from '../../../../shared/video.ts';
 import { Modal } from '../../../components/ui';
 import { api, useApp } from '../../../store/app';
 import { useLibrary, type Library, type LibVoice } from '../../../store/library';
@@ -140,7 +140,7 @@ export function SlidePanel({ doc, v, s, style, onAsk, onMoved, onRegister, flag 
                 <tr key={i}><td lang="en">{l.en}</td><td lang="id">{l.id}</td>{s.times?.[i] && <td className="num">{s.times[i].a.toFixed(1)} s</td>}</tr>
               ))}</tbody></table>
             ) : <p>{s.subtitle}</p>}
-            {s.timing && <p className="hint">{s.timing === 'silence' ? 'Timed from the pauses in the recorded voice.' : 'Timed by sentence length only (no pause found). Listen to this slide with its subtitles.'}</p>}
+            {s.timing && <p className="hint">{s.timing === 'words' ? 'Timed from the words heard in the recorded voice.' : s.timing === 'silence' ? 'Timed from the pauses in the recorded voice.' : 'Timed by sentence length only (no pause found). Listen to this slide with its subtitles.'}</p>}
           </details>
         )}
         <Pronunciation docId={doc.id} value={doc.pronunciation ?? {}} />
@@ -227,6 +227,13 @@ export function PresenterPanel({ doc, v, s, style, lib, onLook }: { doc: CourseD
 
 /* =================================== Look =================================== */
 
+/** What lip-sync costs, in the words shown under its switch. */
+function lipSyncCost(u: { lipSyncClips: number; lipSyncSec: number }) {
+  const rate = `A paid AI step (LatentSync): $${LIPSYNC_PRICE.clip.toFixed(2)} for each slide with the presenter up to ${LIPSYNC_PRICE.upToSec} seconds, then $${LIPSYNC_PRICE.perSec} a second (fal list price).`;
+  const now = u.lipSyncClips ? ` This video still needs ${u.lipSyncClips} clip${u.lipSyncClips > 1 ? 's' : ''}, about $${lipSyncUsd(u.lipSyncClips, u.lipSyncSec).toFixed(2)}.` : ' This video needs no new clips.';
+  return `${rate}${now} Clips are made when the video is put together and kept; they are only made again when the voice or the gesture changes.`;
+}
+
 export function LookPanel({ doc, v, style, lib, onAskVideo }: { doc: CourseDoc; v: VideoDoc; style: VideoStyle; lib: Library | null; onAskVideo?: (q: string) => void }) {
   const act = useApp((x) => x.act);
   const own = !!v.style;
@@ -273,7 +280,7 @@ export function LookPanel({ doc, v, style, lib, onAskVideo }: { doc: CourseDoc; 
             <label className="switch-row"><input type="checkbox" checked={style.lipSync !== false} onChange={(e) => setStyle({ lipSync: e.target.checked })} /><span>Lips follow the voice (lip-sync)</span></label>
             <p className="insp-hint">{lib.lipSync.test
               ? 'Test mode on this computer: stand-in clips are made without AI and the lips do not move.'
-              : 'A paid AI step (LatentSync) for each slide with the presenter, done when the video is put together. Clips are kept and only made again when the voice or the gesture changes.'}</p>
+              : lipSyncCost(videoUnits(v, style, 'latentsync'))}</p>
           </>
         ) : <p className="insp-hint">Lip-sync is not set up on this server, so the mouth does not move with the voice.</p>)}
       </Section>
