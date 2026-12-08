@@ -1,6 +1,6 @@
 # Module-by-module comparison against the student feedback (2026-12-07)
 
-This note holds the numbers behind slides 8, 10–15 of `DIRECTOR_REPORT_2026-12-07.html`. Everything here was measured read-only: no module, course or feedback file was changed.
+This note holds the numbers behind slides 8, 10–14 and 16 of `FINAL_REPORT_2026-12-08.html` (slides 8 and 10–15 of the 7 December draft). Everything here was measured read-only: no module, course or feedback file was changed.
 
 Module 6 is the shipped module from `projects/module-06-startup-finance-intelligence`, not the copy rewritten inside the app on 28 November. That copy now appears in only two places: the journey slide and the slide about the final check before publishing.
 
@@ -144,7 +144,7 @@ The new system's activity and video figures rest on very few items.
   - the most raw formulas (3.9 per 1,000 words);
   - a template in only 1 of 7 activities.
 - **Weaker in the new system:**
-  - **Repeated text, 5%.** The glossary restates the reading's definitions word for word, and the source list repeats on several pages. This is listed under "still to improve".
+  - **Repeated text, 5%.** The glossary restated the reading's definitions word for word: its instruction said "the same as the reading definition", and every writer got the stored meaning of each course term. Fixed on 8 December 2026 (glossary in its own words, terms given without their meanings, a second pass and the `repeated_text` check). On a copy of the same test course, with its 3 glossaries, the week 2 app guide and the week 3 reading written again (39 text calls, about $0.05), the same counting rule gives **1%** (Modules 6–11: 0–4%). Left: the week overview names the other pages, a glossary entry repeats its term, and each page carries the same reference list.
   - **Pictures per week.** Modules 8 and 10 had more, but also about four times the text.
 - **Not countable from the files:**
   - subtitle timing, and how much a video repeats the reading (Modules 10 and 11 have no Indonesian subtitle text in their files, and the new system has no rendered video yet);
