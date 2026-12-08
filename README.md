@@ -73,7 +73,8 @@ is lost then ("This course does not exist"). Two ways to keep them:
    computer into the private bucket once: start the app locally so it prepares them (`server-data/library/presenters`),
    then run `node scripts/push-presenters.mjs <file-with-the-bucket-keys>` (a file outside the repository with
    `RACIKILMU_S3_*` lines and a key with write access). The hosted app picks them up at its next start. Lip-sync is on by
-   default and is a paid fal call for each presenter slide; set `LIPSYNC_ENGINE=none` on a copy that should not pay it
+   default and is a paid fal call for each presenter slide; `render.yaml` sets it explicitly, the server logs it at start
+   and the studio warns with the price before each video. Set `LIPSYNC_ENGINE=none` on a copy that should not pay it
    (the presenter is then a short repeating clip with several poses).
 2. **A Render persistent disk (paid plan).** Mount it, set `RACIKILMU_DATA` to the mount path and `RACIKILMU_DURABLE_DISK=1`.
 

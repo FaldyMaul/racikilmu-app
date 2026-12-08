@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Banknote, BookOpen, Building2, Calculator, ChartLine, Check, CircleCheck, Clock, Coins, Copy, Flag, Handshake, Image as ImageIcon, Layers, LayoutTemplate, Lightbulb, Mic, Pause, Play, Plus, Receipt, Rocket, RotateCcw, Scale, Search, ShieldCheck, Sparkles, Store, Target, Trash2, TrendingDown, TrendingUp, TriangleAlert, Upload, UserX, Users, Wallet, Wand2, X, type LucideIcon } from 'lucide-react';
 import type { AssetDoc, CourseDoc, OverlayItem, PresenterId, Slide, SlideItem, VideoDoc, VideoStyle, VoiceChoice } from '../../../../shared/course.ts';
-import { LIPSYNC_PRICE, SUB_PRESETS, WPM, defaultLayout, itemsOf, lipSyncOn, lipSyncUsd, videoUnits } from '../../../../shared/video.ts';
+import { LIPSYNC_PRICE, SUB_PRESETS, WPM, defaultLayout, itemsOf, lipSyncOn, lipSyncUsd, lipSyncWarning, videoUnits } from '../../../../shared/video.ts';
 import { Modal } from '../../../components/ui';
 import { api, useApp } from '../../../store/app';
 import { useLibrary, type Library, type LibVoice } from '../../../store/library';
@@ -278,9 +278,12 @@ export function LookPanel({ doc, v, style, lib, onAskVideo }: { doc: CourseDoc; 
         {style.presenter !== 'none' && (lib?.lipSync?.engine === 'latentsync' ? (
           <>
             <label className="switch-row"><input type="checkbox" checked={style.lipSync !== false} onChange={(e) => setStyle({ lipSync: e.target.checked })} /><span>Lips follow the voice (lip-sync)</span></label>
-            <p className="insp-hint">{lib.lipSync.test
-              ? 'Test mode on this computer: stand-in clips are made without AI and the lips do not move.'
-              : lipSyncCost(videoUnits(v, style, 'latentsync'))}</p>
+            {(() => {
+              if (lib.lipSync.test) return <p className="insp-hint">Test mode on this computer: stand-in clips are made without AI and the lips do not move.</p>;
+              const u = videoUnits(v, style, 'latentsync');
+              const w = style.lipSync !== false ? lipSyncWarning(u.lipSyncClips, u.lipSyncSec, { switchHere: true }) : null;
+              return w ? <p className="callout" data-tone="warning" role="alert" style={{ margin: 0 }}><span>{w} Clips are kept; they are made again only when the voice or the gesture changes.</span></p> : <p className="insp-hint">{lipSyncCost(u)}</p>;
+            })()}
           </>
         ) : <p className="insp-hint">Lip-sync is not set up on this server, so the mouth does not move with the voice.</p>)}
       </Section>

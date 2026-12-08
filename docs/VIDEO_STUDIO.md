@@ -130,7 +130,7 @@ job. Treat it as untested until the first real use.
   storyboard check. Formula results are calculated by the app, never typed by the AI.
 - **Frameworks are not improvised.** Slides draw the register's parts in order; unchecked frameworks are flagged.
 - **Case beats keep their shape.** A race needs at least 3 runners, a 3D world at least 4 values; otherwise the beat becomes an evidence card or race.
-- **Fictional cases are labelled** “fictional teaching case” on the first beat.
+- **Made-up cases are not labelled** “fictional” for students (since round 8): the provenance stays in the data; older videos lose the label when they are made again.
 - **Plain language (brief 01).** The plan check lists two more rows: *Narration is plain English* (short sentences, no stock phrases or dashes, the course terms said in English) and *Subtitles follow the course style* (“Anda”, the course term for each idea, short sentences). They reuse the checks of the written materials (`shared/style.ts`); a chat leftover or another word than “Anda” in a subtitle is *Fix this*, the rest is *Check*.
 
 ## 9. QA of round 2 (Module 6, week 1)
@@ -277,6 +277,8 @@ Asked by the user: switch on every presenter feature for the next module, withou
 
 - **Presenter:** on by default (decision D2). `CourseProfile.presenter` is now `true` for new courses; the new-course page says Prof. Arman presents the videos. Each video can still choose "No presenter".
 - **Lip-sync (LatentSync on fal):** on by default since 7 December 2026 (`LIPSYNC_ENGINE=none` switches it off), when the video's "Lips follow the voice" switch (Look › Presenter, `VideoStyle.lipSync`) is not off.
+  - Stays on, with a warning (the user, 8 December 2026). `render.yaml` sets `LIPSYNC_ENGINE=latentsync` explicitly, the server logs a `[lip-sync] ON` line at start, and the studio shows a yellow "Paid lip-sync is on" note with the number of clips, the price at fal's list price and the wait, and where to switch it off: in the "Make the video" dialog, in the set-up (which now has the switch too) and under Look › Presenter (`lipSyncWarning` in `shared/video.ts`). Test mode shows no warning.
+  - The wait is shown as a range (`lipSyncWait`): the app sends two clips at a time; whether fal runs them together was not measured, so 6 clips read "18–36 minutes" (one real clip of 32 s took 7 minutes).
   - When the video is put together (`assemble` → `makeLipSync` in `server/video.ts`), each slide that shows the presenter gets one clip from `fal-ai/latentsync`: the slide's gesture loop (720×768, 25 fps) and its voice with 1.5 s of silence after it (`LIPSYNC_TAIL`; LatentSync cuts the last syllable without it, guide `03_5_AVATAR_GENERATION.md`). Input: `video_url`, `audio_url`, `guidance_scale` 1.5, `loop_mode` pingpong, `seed` 42.
   - Files go to fal through its file storage (`uploadFile` in `server/fal.ts`: ask for an upload address, then PUT the bytes).
   - The clip is kept as `lipsync_NN.mp4` with `Slide.lipSync` (key = mode, presenter/gesture, voice-file hash) and made again only when the voice or the gesture changes.
@@ -340,7 +342,7 @@ Source: `projects/module-11/storyboard_guides` and the week scripts. `server/hou
 | Loudness | −16 LUFS on the mono voice, about −13 LUFS for the finished stereo file | no: kept on request (a finished Module 11 video measures −20.3) |
 | Subtitles | 42 px, bottom y 1020, box ending at y 1050–1055 | no, on request: lower than their y 1025 (Modules 10 and 11 are identical), and they used 32 px, and five students called subtitles of that size too small (PT-0178, PT-0398, PT-0581, PT-0592, PT-0599). The player's control bar can cover this band while it shows (it was y 930 to avoid that, brief 03 §3.2) |
 
-Existing courses keep the logo place and any subtitle position the lecturer chose; one that saved an old default (y 930, 990 or 995) moves to y 1020, and a course still on the first default (y 995, Medium) moves to Large too. The new large size, close-up and mirroring apply when a video is made again. A voice already recorded keeps its old speed until it is recorded again (paid).
+Existing courses keep the logo place and any subtitle position the lecturer chose; one that saved an old default (y 930, 990 or 995) is read at y 1020, and a course still on the first default (y 995, Medium) is read as Large too (`currentStyle` in `shared/video.ts`, used by the server's `styleOf` and the studio). Since 8 December 2026 this is done when the style is read, not written back: opening a course changes nothing that is saved. Likewise an old "fictional teaching case" label on a worked example comes off when the video is made again (`unlabelCaseSlides`, at the start of the voice and assembly steps), not when the course is opened. The new large size, close-up and mirroring apply when a video is made again. A voice already recorded keeps its old speed until it is recorded again (paid).
 
 **Translation, canvas and waiting time (8 December 2026).** New subtitle translations are asked to be short (every fact kept, about as long as the English sentence, under 100 characters; not yet run). The studio canvas draws subtitles at the video's size (`subtitlePreview`: libass sizes a font by its line height). With lip-sync on, the app says to allow about 6 minutes a clip. Consolidated report: `pilot-feedback/REPORT_VIDEO_BUILDER_2026-12-08.md`.
 

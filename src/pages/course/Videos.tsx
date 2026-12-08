@@ -5,7 +5,7 @@ import { LockedStep, StepFooter, StepHead, useCourse, useCourseBase } from '../.
 import type { StepState, VideoDoc, VideoStep, VideoStyle } from '../../../shared/course.ts';
 import { journey } from '../../../shared/journey.ts';
 import { liveVideoKeys, videoHasWork } from '../../../shared/outline.ts';
-import { recommendedStyle } from '../../../shared/video.ts';
+import { currentStyle, recommendedStyle } from '../../../shared/video.ts';
 import { useApp } from '../../store/app';
 import { fmtTime } from '../../domain/pipeline';
 import { useScope } from './common';
@@ -40,7 +40,7 @@ export function VideoList() {
   const weeks = [...new Set(videos.map((v) => v.week))];
   const vw = doc.profile.videoWeeks?.length ? doc.profile.videoWeeks : null;
   const act = useApp.getState().act;
-  const course = doc.videoStyle ?? recommendedStyle();
+  const course = currentStyle(doc.videoStyle ?? recommendedStyle());
   return (
     <Page wide>
       <StepHead stepId="video" mark="videos" />

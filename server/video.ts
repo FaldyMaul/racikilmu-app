@@ -33,7 +33,7 @@ import type { JobCtl } from './store.ts';
 import { FRAMES, LIB_DIR, PRESENTERS, builtInAssets, ensurePose, keyFilter, outroFile, voiceSpec } from './library.ts';
 import { commonWords } from './wordlists.ts';
 import { Capture, ICONS, captureSlide, ensureFonts, ensureVendor, needsWebgl, slidePage, treeRssMb } from './slides_html.ts';
-import { LEAD, LIPSYNC_TAIL, OLD_SUB_BOTTOMS, SUB_PRESETS, SUB_SIZE, WPM, clearOfLogos, subtitleCentre, calmPoses, defaultLayout, presenterGaps, estSec, lipSyncOn, lipSyncOverlay, lipSyncPose, mirrorPresenter, pictureBox, recommendedStyle, slideDur } from '../shared/video.ts';
+import { LEAD, LIPSYNC_TAIL, SUB_SIZE, currentStyle, WPM, clearOfLogos, subtitleCentre, calmPoses, defaultLayout, presenterGaps, estSec, lipSyncOn, lipSyncOverlay, lipSyncPose, mirrorPresenter, pictureBox, recommendedStyle, slideDur } from '../shared/video.ts';
 import { parseAmount } from '../shared/numbers.ts';
 export { parseAmount };
 export { recommendedStyle };
@@ -49,7 +49,8 @@ const FULL_WIDTH: SlideLayout[] = ['framework', 'figure', 'hub', ...CASE_LAYOUTS
 
 /* ------------------------------- video style ------------------------------- */
 
-export const styleOf = (doc: CourseDoc, v?: VideoDoc): VideoStyle => v?.style ?? doc.videoStyle ?? recommendedStyle();
+/** The style a video uses (its own, else the course's), with earlier default subtitle places read as today's (`currentStyle`). */
+export const styleOf = (doc: CourseDoc, v?: VideoDoc): VideoStyle => currentStyle(v?.style ?? doc.videoStyle ?? recommendedStyle());
 
 export function ensureVideos(doc: CourseDoc) {
   for (const w of doc.outline?.weeks ?? []) {
@@ -89,32 +90,39 @@ export function invalidateRender(v: VideoDoc) {
   if (v.steps.approve !== 'NOT_STARTED') v.steps.approve = 'NOT_STARTED';
 }
 
-/** Bring older videos up to date when a course is opened (cheap; no AI calls). */
+/**
+ * Fill in what older videos lack when a course is opened (cheap; no AI calls): links, presenter places, slide pages.
+ * Nothing the lecturer wrote or chose changes here; an old subtitle place is read as today's (`styleOf`) and old labels
+ * come off when the video is made again (`unlabelCaseSlides`).
+ */
 export function prepareVideoDocs(doc: CourseDoc) {
-  for (const st of [doc.videoStyle, ...doc.videos.map((v) => v.style)]) {
-    if (!st?.subtitles || !OLD_SUB_BOTTOMS.includes(st.subtitles.y)) continue;
-    if (st.subtitles.y === 995 && st.subtitles.size === 'm') st.subtitles.size = 'l'; // the first default had both
-    st.subtitles.y = SUB_PRESETS.bottom;
-  }
   for (const v of doc.videos) {
     if (!v.slides.length) continue;
     for (const s of v.slides) if (s.audioUrl && !s.voiceId) s.voiceId = doc.profile.voiceId;
     // a made video whose link was cleared stays watchable while it is remade
     if (!v.videoUrl && existsSync(join(dirOf(doc, v), `${v.id}.mp4`))) { v.videoUrl = fileUrl(doc.id, `videos/${v.id}/${v.id}.mp4`); v.vttUrl = fileUrl(doc.id, `videos/${v.id}/${v.id}.vtt`); }
     if (v.slides.some((s) => !s.avatar)) recommendAvatars(v, styleOf(doc, v));
-    // worked examples made before round 8 said "fictional teaching case" on screen: take the label off (and from the
-    // narration while no voice was recorded for it yet)
-    let relabel = false;
-    for (const s of v.slides) if (s.block === 'case') {
-      const fix = (t?: string) => { if (!t) return t; const u = unlabel(t.replace(/\s*·\s*fictional teaching case/gi, '')); if (u !== t) relabel = true; return u; };
-      s.caseTitle = fix(s.caseTitle); s.eyebrow = fix(s.eyebrow);
-      if (s.chart?.source) s.chart.source = fix(s.chart.source);
-      if (s.table) s.table.head = s.table.head.map((h) => fix(h.replace(/\s*\((fictional|fiktif)\)/gi, '')) ?? h);
-      if (!s.audioUrl) s.narration = fix(s.narration) ?? s.narration;
-    }
-    if (relabel && v.slides.some((s) => s.htmlUrl)) writeHtml(doc, v);
     if (styleOf(doc, v).mode === 'html' && v.slides.some((s) => !s.htmlUrl)) writeHtml(doc, v);
   }
+}
+
+/**
+ * Worked examples made before round 8 said "fictional teaching case" on screen. The label comes off when the video is
+ * made again (voice or assembly), not when the course is opened (until 8 December 2026 it was done on opening, which
+ * changed approved courses nobody had touched). The narration changes only while no voice was recorded for it.
+ * Returns whether anything changed; the slide pages are written again then.
+ */
+export function unlabelCaseSlides(doc: CourseDoc, v: VideoDoc): boolean {
+  let relabel = false;
+  for (const s of v.slides) if (s.block === 'case') {
+    const fix = (t?: string) => { if (!t) return t; const u = unlabel(t.replace(/\s*·\s*fictional teaching case/gi, '')); if (u !== t) relabel = true; return u; };
+    s.caseTitle = fix(s.caseTitle); s.eyebrow = fix(s.eyebrow);
+    if (s.chart?.source) s.chart.source = fix(s.chart.source);
+    if (s.table) s.table.head = s.table.head.map((h) => fix(h.replace(/\s*\((fictional|fiktif)\)/gi, '')) ?? h);
+    if (!s.audioUrl) s.narration = fix(s.narration) ?? s.narration;
+  }
+  if (relabel && v.slides.some((s) => s.htmlUrl)) writeHtml(doc, v);
+  return relabel;
 }
 
 /* ---------------------------- presenter placement ---------------------------- */
@@ -718,6 +726,7 @@ export async function makeVisuals(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
 /* ------------------------------ voice + subs ------------------------------ */
 
 export async function makeVoice(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
+  unlabelCaseSlides(doc, v); // before any voice is recorded, so the narration is spoken without an old label
   const style = styleOf(doc, v); const spec = voiceSpec(style.voice);
   const dir = dirOf(doc, v); mkdirSync(dir, { recursive: true });
   const respell = doc.pronunciation ?? {};
@@ -885,6 +894,7 @@ const ff = async (args: string[], cwd: string) => {
 
 export async function assemble(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
   if (!ffmpegPath) throw new Error('ffmpeg is not available');
+  unlabelCaseSlides(doc, v);
   const style = styleOf(doc, v);
   const dir = dirOf(doc, v); const tmp = join(dir, 'build'); mkdirSync(tmp, { recursive: true });
   const noVoice = v.slides.filter((s) => !existsSync(join(dir, `voice_${nn(s.n)}.mp3`)));

@@ -23,6 +23,10 @@ services:
         sync: false
       - key: RACIKILMU_PRICE_IMAGE
         sync: false
+      # Presenter lip-sync is ON here (decided 8 December 2026): each slide with the presenter in a video that is made is a
+      # paid fal LatentSync call ($0.20 a clip up to 40 s). The studio warns before each video. "none" switches it off.
+      - key: LIPSYNC_ENGINE
+        value: "latentsync"
       # Keep courses safe: the free plan's disk is wiped on every restart and deploy.
       # Fill these in Render (Environment) with an S3-compatible bucket, e.g. Cloudflare R2 (see README, "Keep courses safe").
       - key: RACIKILMU_S3_BUCKET

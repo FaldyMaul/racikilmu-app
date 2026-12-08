@@ -6,7 +6,7 @@
  */
 import { useEffect, useState, type ReactNode } from 'react';
 import { Captions, Clapperboard, Cpu, Film, Image as ImageIcon, LayoutTemplate, Mic, ScanFace, Sparkles } from 'lucide-react';
-import { LIPSYNC_PRICE, lipSyncUsd, lipSyncWaitMin } from '../../../../shared/video.ts';
+import { LIPSYNC_PRICE, lipSyncUsd, lipSyncWaitText } from '../../../../shared/video.ts';
 import { api } from '../../../store/app';
 
 export interface Prices { textPerCall: number | null; voicePer1kChars: number | null; imageEach: number | null; lipSyncPerMin?: number | null }
@@ -45,7 +45,7 @@ export function costRows(o: {
       : { icon: <ScanFace />, what: `Move the presenter’s lips with the voice (${n} clip${n > 1 ? 's' : ''})`, detail: `LatentSync lip-sync, about ${min} min of presenter video; $${LIPSYNC_PRICE.clip.toFixed(2)} a clip up to ${LIPSYNC_PRICE.upToSec} seconds (fal list price)`, paid: true, usd: p?.lipSyncPerMin != null ? (p.lipSyncPerMin * (o.lipSyncSec ?? 0)) / 60 : lipSyncUsd(n, o.lipSyncSec ?? 0), when: 'after' });
   }
   if (o.subtitles) rows.push({ icon: <Captions />, what: 'Translate the Indonesian subtitles', detail: 'AI text, 1 call', paid: true, usd: p?.textPerCall ?? null, when: 'after' });
-  rows.push({ icon: <Film />, what: `Put the video together${o.presenter !== 'none' ? ' with the presenter' : ''}`, detail: o.lipSyncClips && !o.lipSyncTest ? `On this computer; allow about ${lipSyncWaitMin(o.lipSyncClips)} minutes while the lip-sync clips are made` : 'On this computer, a few minutes', paid: false, usd: 0, when: 'after' });
+  rows.push({ icon: <Film />, what: `Put the video together${o.presenter !== 'none' ? ' with the presenter' : ''}`, detail: o.lipSyncClips && !o.lipSyncTest ? `On this computer; allow ${lipSyncWaitText(o.lipSyncClips)} while the lip-sync clips are made (two at a time)` : 'On this computer, a few minutes', paid: false, usd: 0, when: 'after' });
   return rows;
 }
 

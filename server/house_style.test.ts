@@ -7,11 +7,11 @@ import { join } from 'node:path';
 import { lipSyncInput, speechInput } from './fal.ts';
 import { voiceSpec } from './library.ts';
 import { findUpscaler, sharpLoop } from './upscale.ts';
-import { prepareVideoDocs } from './video.ts';
+import { prepareVideoDocs, styleOf, unlabelCaseSlides } from './video.ts';
 import { scenePage } from './case_scene.ts';
 import { MAX_LINE } from '../shared/subtitles.ts';
 import type { CourseDoc } from '../shared/course.ts';
-import { AVATAR_BOX, H, PRESET_VOICES, SUB_PRESETS, SUB_SIZE, W, asLipSyncEngine, contentBox, lipSyncUsd, mirrorPresenter, recommendedStyle, subtitleCentre, subtitlePreview, lipSyncWaitMin, presenterNote } from '../shared/video.ts';
+import { AVATAR_BOX, H, PRESET_VOICES, SUB_PRESETS, SUB_SIZE, W, asLipSyncEngine, contentBox, lipSyncUsd, mirrorPresenter, recommendedStyle, subtitleCentre, subtitlePreview, lipSyncWait, lipSyncWaitMin, lipSyncWarning, presenterNote } from '../shared/video.ts';
 
 test('Prof. Arman speaks with the Module 11 voice, calmer than normal speed', () => {
   const v = voiceSpec(PRESET_VOICES.arman);
@@ -77,12 +77,14 @@ test('the subtitle box ends close to the bottom edge, lower than Module 10 had i
   for (const bottom of [oneLine, twoLines]) assert.ok(bottom >= 1045 && bottom <= 1060, `box ends at ${bottom}`);
 });
 
-test('a course that saved the old default subtitle place moves down with it; a place the lecturer chose stays', () => {
+test('a course that saved the old default subtitle place is read at the new place; a place the lecturer chose stays', () => {
   const at = (y: number) => ({ ...recommendedStyle(), subtitles: { burnIn: true, y, size: 'l' as const, box: 'dark' as const } });
   const doc = { id: 'test', profile: {}, videoStyle: at(930), videos: [995, 85, 700, 990].map((y, i) => ({ id: `V${i}`, slides: [], style: at(y) })) } as unknown as CourseDoc;
+  const stored = JSON.stringify(doc);
   prepareVideoDocs(doc);
-  assert.equal(doc.videoStyle!.subtitles.y, SUB_PRESETS.bottom);
-  assert.deepEqual(doc.videos.map((v) => v.style!.subtitles.y), [SUB_PRESETS.bottom, 85, 700, SUB_PRESETS.bottom]);
+  assert.equal(JSON.stringify(doc), stored, 'opening a course changes nothing that is saved');
+  assert.equal(styleOf(doc).subtitles.y, SUB_PRESETS.bottom);
+  assert.deepEqual(doc.videos.map((v) => styleOf(doc, v as never).subtitles.y), [SUB_PRESETS.bottom, 85, 700, SUB_PRESETS.bottom]);
 });
 
 test('the close-up is small enough to stay sharp, fully inside the frame and off the slide content', () => {
@@ -150,14 +152,41 @@ test('a course still on the first default (medium, y 995) also takes the current
   const at = (y: number, size: 'm' | 's') => ({ ...recommendedStyle(), subtitles: { burnIn: true, y, size, box: 'dark' as const } });
   const doc = { id: 'test', profile: {}, videos: [at(995, 'm'), at(930, 'm'), at(995, 's'), at(700, 'm')].map((style, i) => ({ id: `V${i}`, slides: [], style })) } as unknown as CourseDoc;
   prepareVideoDocs(doc);
-  assert.deepEqual(doc.videos.map((v) => `${v.style!.subtitles.y} ${v.style!.subtitles.size}`), [`${SUB_PRESETS.bottom} l`, `${SUB_PRESETS.bottom} m`, `${SUB_PRESETS.bottom} s`, '700 m']);
+  assert.deepEqual(doc.videos.map((v) => { const st = styleOf(doc, v as never).subtitles; return `${st.y} ${st.size}`; }), [`${SUB_PRESETS.bottom} l`, `${SUB_PRESETS.bottom} m`, `${SUB_PRESETS.bottom} s`, '700 m']);
+  assert.equal(doc.videos[0].style!.subtitles.y, 995, 'the stored style is not rewritten');
+});
+
+test('an old "fictional teaching case" label comes off when the video is made again, not when the course is opened', () => {
+  const slide = { n: 3, kind: 'case', block: 'case', title: 'Cash', bullets: [], narration: 'A shop sells coffee.', teachingJob: 'Worked example', caseTitle: 'Kedai Kopi · fictional teaching case', eyebrow: 'Worked example · fictional teaching case', avatar: { side: 'none', frame: 'waist', pose: 'explain_one' } };
+  const doc = { id: 'test', profile: {}, videoStyle: { ...recommendedStyle(), mode: 'image' }, videos: [{ id: 'V1B', slides: [slide] }] } as unknown as CourseDoc;
+  prepareVideoDocs(doc);
+  assert.match(doc.videos[0].slides[0].caseTitle!, /fictional teaching case/, 'opening leaves it');
+  assert.equal(unlabelCaseSlides(doc, doc.videos[0]), true);
+  assert.equal(doc.videos[0].slides[0].caseTitle, 'Kedai Kopi');
+  assert.doesNotMatch(doc.videos[0].slides[0].eyebrow!, /fictional/);
+  assert.equal(unlabelCaseSlides(doc, doc.videos[0]), false, 'nothing left the second time');
 });
 
 test('what the studio says about the presenter and the time follows the lip-sync setting', () => {
   assert.match(presenterNote(true), /lips follow the voice/);
   assert.match(presenterNote(true), /paid/);
   assert.match(presenterNote(false), /mouth does not move/);
-  // one real clip of 32 seconds took fal 7 minutes, and clips are made one after another
+  // one real clip of 32 seconds took fal 7 minutes; the app sends two at a time, so the wait is a range
+  assert.deepEqual(lipSyncWait(6), { min: 18, max: 36 });
   assert.equal(lipSyncWaitMin(6), 36);
   assert.equal(lipSyncWaitMin(0), 0);
+});
+
+test('paid lip-sync stays on, with a warning that says the price, the wait and where to switch it off', () => {
+  const w = lipSyncWarning(6, 6 * 38)!;
+  assert.match(w, /Paid lip-sync is on/);
+  assert.match(w, /6 presenter clips/);
+  assert.match(w, /\$1\.20/);
+  assert.match(w, /18–36 minutes/);
+  assert.match(w, /Look → Presenter/);
+  assert.match(lipSyncWarning(1, 30, { switchHere: true })!, /about 6 minutes.*here\./);
+  assert.equal(lipSyncWarning(0, 0), null, 'no clip, no warning');
+  assert.equal(lipSyncWarning(6, 200, { test: true }), null, 'test mode is free');
+  assert.equal(asLipSyncEngine(undefined), 'latentsync', 'on unless switched off');
+  assert.equal(asLipSyncEngine('none'), 'none');
 });

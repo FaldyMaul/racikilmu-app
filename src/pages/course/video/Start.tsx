@@ -4,9 +4,9 @@
  * (plan, worked example, slide pages); voice clips and AI pictures wait for the lecturer's approval of the plan.
  */
 import { useEffect, useState } from 'react';
-import { CalendarCheck, Check, Clapperboard, LayoutTemplate, Image as ImageIcon, Loader2, Mic, User, Wand2, Zap } from 'lucide-react';
+import { CalendarCheck, Check, CircleDollarSign, Clapperboard, LayoutTemplate, Image as ImageIcon, Loader2, Mic, User, Wand2, Zap } from 'lucide-react';
 import type { CaseLook, CourseDoc, VideoDoc, VideoStyle } from '../../../../shared/course.ts';
-import { lipSyncOn, plannedUnits, presenterNote, recommendedStyle } from '../../../../shared/video.ts';
+import { currentStyle, lipSyncOn, lipSyncWarning, plannedUnits, presenterNote, recommendedStyle } from '../../../../shared/video.ts';
 import { CASE_LOOKS } from '../../../../shared/themes.ts';
 import { runningJobs, useApp } from '../../../store/app';
 import type { Library } from '../../../store/library';
@@ -20,7 +20,7 @@ import { CasePicker } from './CasePicker';
 export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: Library | null }) {
   const act = useApp((s) => s.act);
   const prices = usePrices(doc.id);
-  const effective = v.style ?? doc.videoStyle ?? recommendedStyle();
+  const effective = currentStyle(v.style ?? doc.videoStyle ?? recommendedStyle());
   const [st, setSt] = useState<VideoStyle>(effective);
   const [scope, setScope] = useState<'course' | 'video'>(v.style ? 'video' : 'course');
   const partB = v.id.endsWith('B');
@@ -101,6 +101,10 @@ export function StartVideo({ doc, v, lib }: { doc: CourseDoc; v: VideoDoc; lib: 
               </button>
             </div>
             <p className="vs-note">{lib?.presenters.some((p) => p.available === false) ? 'Presenters marked “Not on this server” can only be used where their video clips are installed; their voices can still be chosen below.' : presenterNote(lipSyncOn(st, lib?.lipSync?.engine ?? 'none'))}</p>
+            {st.presenter !== 'none' && lib?.lipSync?.engine === 'latentsync' && (
+              <label className="switch-row"><input type="checkbox" checked={st.lipSync !== false} onChange={(e) => setSt({ ...st, lipSync: e.target.checked })} /><span>Lips follow the voice (lip-sync, paid)</span></label>
+            )}
+            {(() => { const w = lipSyncWarning(u.lipSyncClips, u.lipSyncSec, { test: lib?.lipSync?.test, switchHere: true }); return w && <p className="callout" data-tone="warning" role="alert" style={{ margin: 0 }}><CircleDollarSign aria-hidden="true" /><span>{w}</span></p>; })()}
             <div className="vs-voice-head"><Mic aria-hidden="true" /><b>Voice</b><span className="cost-tag paid">Paid · voice clips</span></div>
             {mismatch && (
               <div className="vs-warn">{presenter!.name} appears on screen, but the voice is “{st.voice.label}”.

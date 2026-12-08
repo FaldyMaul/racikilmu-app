@@ -1570,6 +1570,8 @@ const server = createServer(async (req, res) => {
 try { await restore(); } catch (e) { console.error('[storage] restore failed; starting with what is on disk:', (e as Error).message); storageStatus.lastError = (e as Error).message; }
 console.log(`[storage] ${loadDocs()} course(s) loaded · ${bucketOn ? 'mirrored to the storage bucket' : durable ? 'local disk' : 'TEMPORARY disk: courses are lost when the server restarts (set RACIKILMU_S3_* or a persistent disk)'}`);
 warmPresenters();
+// paid lip-sync is on unless LIPSYNC_ENGINE=none (the user, 8 December 2026: keep it on, with a warning)
+if (SETTINGS.lipSyncEngine === 'latentsync' && !SETTINGS.lipSyncTest) console.warn(`[lip-sync] ON${ENV.LIPSYNC_ENGINE ? '' : ' (default)'}: each presenter slide of a video that is made costs a paid fal LatentSync call ($0.20 a clip up to 40 s). The studio warns before each video. Set LIPSYNC_ENGINE=none to switch it off.`);
 // a host restart or deploy sends SIGTERM: finish uploading the last changes to storage first (at most 20 s)
 for (const sig of ['SIGTERM', 'SIGINT'] as const) process.once(sig, () => { console.log(`[storage] ${sig}: saving the last changes`); Promise.race([flush(), new Promise((r) => setTimeout(r, 20_000))]).finally(() => process.exit(0)); });
 server.on('error', (e: NodeJS.ErrnoException) => {

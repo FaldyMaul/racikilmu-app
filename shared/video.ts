@@ -8,7 +8,7 @@ import type { Slide, SlideItem, SlideLayout, SubtitleStyle, VideoStyle } from '.
 
 export const W = 1920;
 export const H = 1080;
-export const WPM = 109;               // length estimate only. Modules 10/11 spoke 115-117 words a minute at speed 1.0; one app clip spoke 137 at 0.95. Re-measure on a clip at Prof. Arman's current speed
+export const WPM = 101;               // length estimate only: measured on a clip of Prof. Arman's voice at speed 0.92 (8 December 2026, one slide of 60 words: 35.5 s). The same slide at the older setting spoke 119; Modules 10/11 spoke 115-117 at speed 1.0
 export const LEAD = 0.5;              // the slide is on screen this long before the voice starts (seconds)
 export const PAD = 0.9;               // and stays this long after it ends, so the last subtitle can be read
 
@@ -33,6 +33,16 @@ export const SUB_SIZE = { s: 28, m: 34, l: 42 } as const;
 export const SUB_PRESETS = { bottom: 1020, top: 85 } as const;
 /** Bottom places of earlier versions: a course that saved one of them follows the current bottom place. */
 export const OLD_SUB_BOTTOMS: readonly number[] = [930, 990, 995];
+/**
+ * A style as it is used: a subtitle place left at an earlier default reads as today's bottom place, and the first default
+ * (medium at y 995) also as today's size. Read this way, not written back, so opening a course never changes it
+ * (recommendation of 8 December 2026). A place or size the lecturer chose stays.
+ */
+export function currentStyle(st: VideoStyle): VideoStyle {
+  const sub = st.subtitles;
+  if (!sub || !OLD_SUB_BOTTOMS.includes(sub.y)) return st;
+  return { ...st, subtitles: { ...sub, y: SUB_PRESETS.bottom, size: sub.y === 995 && sub.size === 'm' ? 'l' : sub.size } };
+}
 
 export interface Box { x: number; y: number; w: number; h: number }
 /** Where slide content may go: away from the presenter and the subtitle band. */
@@ -63,8 +73,24 @@ const LOGO_EDGE = 1434;
 export const presenterNote = (lipSync: boolean) => (lipSync
   ? 'The presenter is a short repeating clip. When the video is put together, the lips follow the voice (paid lip-sync, one clip for each slide with the presenter).'
   : 'The presenter is a short repeating clip; the mouth does not move with the voice.');
-/** Minutes to wait for the lip-sync clips, made one after another: one real clip of 32 seconds took 7 (8 December 2026). */
-export const lipSyncWaitMin = (clips: number) => clips * 6;
+/**
+ * Minutes to wait for the lip-sync clips. One real clip of 32 seconds took 7 (8 December 2026). The app sends two at a
+ * time (server/video.ts makeLipSync); whether fal runs the two together was not measured, so the wait is a range from
+ * "two at once" to "one after another".
+ */
+export const lipSyncWait = (clips: number) => ({ min: Math.ceil(clips / 2) * 6, max: clips * 6 });
+/** The longest of that wait (what the time estimate adds). */
+export const lipSyncWaitMin = (clips: number) => lipSyncWait(clips).max;
+/** "18–36 minutes", or "about 6 minutes" for a single clip. */
+export const lipSyncWaitText = (clips: number) => { const w = lipSyncWait(clips); return w.min === w.max ? `about ${w.max} minutes` : `${w.min}–${w.max} minutes`; };
+/**
+ * The warning shown before a video with paid lip-sync is made (the user, 8 December 2026: lip-sync stays on, with a
+ * warning). Null when no paid clip will be made.
+ */
+export function lipSyncWarning(clips: number, seconds: number, o: { test?: boolean; switchHere?: boolean } = {}): string | null {
+  if (!clips || o.test) return null;
+  return `Paid lip-sync is on. Making this video sends ${clips} presenter clip${clips > 1 ? 's' : ''} to fal so the lips follow the voice: about $${lipSyncUsd(clips, seconds).toFixed(2)} at fal's list price, and ${lipSyncWaitText(clips)} of waiting. If this video does not need moving lips, switch off “Lips follow the voice” ${o.switchHere ? 'here' : 'under Look → Presenter'}.`;
+}
 /** Segoe UI's em as a share of its line height: libass sizes a font by the line height, CSS by the em. */
 const EM = 2048 / 2724;
 /** CSS that draws a subtitle at the size the video does (the canvas is the 1920 × 1080 frame). */

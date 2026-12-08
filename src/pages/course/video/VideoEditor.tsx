@@ -5,9 +5,9 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, BookMarked, Captions, Check, CircleAlert, Clapperboard, Eye, EyeOff, Film, Image as ImageIcon, LayoutTemplate, Loader2, Palette, Plus, Sparkles, User, Volume2, VolumeX, Wand2 } from 'lucide-react';
+import { ArrowLeft, BookMarked, Captions, Check, CircleAlert, CircleDollarSign, Clapperboard, Eye, EyeOff, Film, Image as ImageIcon, LayoutTemplate, Loader2, Palette, Plus, Sparkles, User, Volume2, VolumeX, Wand2 } from 'lucide-react';
 import type { CourseDoc, OverlayItem, Slide, VideoDoc, VideoStyle } from '../../../../shared/course.ts';
-import { LEAD, lipSyncOn, lipSyncWaitMin, presenterNote, recommendedStyle, videoUnits } from '../../../../shared/video.ts';
+import { LEAD, currentStyle, lipSyncOn, lipSyncWaitMin, lipSyncWarning, presenterNote, recommendedStyle, videoUnits } from '../../../../shared/video.ts';
 import { buildCues, firstCueText } from '../../../../shared/subtitles.ts';
 import { Empty, Modal } from '../../../components/ui';
 import { Assistant } from '../../../components/copilot/Copilot';
@@ -50,7 +50,7 @@ export function VideoEditor() {
   }, [lib, loadLib]);
 
   const v = doc?.videos.find((x) => x.id === videoId);
-  const style: VideoStyle = v?.style ?? doc?.videoStyle ?? recommendedStyle();
+  const style: VideoStyle = currentStyle(v?.style ?? doc?.videoStyle ?? recommendedStyle());
   const n = Math.max(1, Math.min(v?.slides.length ?? 1, Number(params.get('slide') ?? 1)));
   const slide = v?.slides.find((s) => s.n === n);
   const segs = useMemo(() => timeline(v?.slides ?? []), [v?.slides]);
@@ -296,11 +296,13 @@ function MakeModal({ open, onClose, doc, v, style, onGo }: { open: boolean; onCl
   const rows = costRows({ prices, planned: true, textCalls: 0, caseLook: 'none', voiceClips: u.voiceClips, voiceChars: u.voiceChars, voiceLabel: style.voice.label, pictures: u.pictures, subtitles: u.subtitleCalls > 0, mode: style.mode, presenter: style.presenter, lipSyncClips: u.lipSyncClips, lipSyncSec: u.lipSyncSec, lipSyncTest: lib?.lipSync?.test });
   const lipMin = lib?.lipSync?.test ? 0 : lipSyncWaitMin(u.lipSyncClips);
   const mins = Math.max(2, Math.round(v.slides.length * (style.mode === 'html' ? 0.35 : 0.2) + (u.pictures ? 2 : 0) + (u.voiceClips ? 1 : 0) + 1.5) + lipMin);
+  const paidLips = lipSyncWarning(u.lipSyncClips, u.lipSyncSec, { test: lib?.lipSync?.test });
   return (
     <Modal open={open} onClose={onClose} title="Make the video" width={640}
       footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn--accent" onClick={onGo}><Clapperboard />Make the video</button></>}>
       <div className="stack" style={{ gap: 12 }}>
-        <p className="secondary">Only what changed is made again; recorded voice clips and pictures are reused. About {mins} minutes{lipMin ? ', most of it waiting for the lip-sync clips' : ''}; you can keep editing other videos meanwhile.</p>
+        <p className="secondary">Only what changed is made again; recorded voice clips and pictures are reused. Up to about {mins} minutes{lipMin ? ', most of it waiting for the lip-sync clips' : ''}; you can keep editing other videos meanwhile.</p>
+        {paidLips && <p className="callout" data-tone="warning" role="alert" style={{ margin: 0 }}><CircleDollarSign aria-hidden="true" /><span>{paidLips}</span></p>}
         <CostTable rows={rows} split={false} />
         {v.checks?.some((c) => c.level !== 'ok') && <><div className="eyebrow">Plan checks</div><CheckList checks={v.checks} /></>}
         {style.presenter !== 'none' && <p className="muted" style={{ fontSize: 12 }}>{presenterNote(lipSyncOn(style, lib?.lipSync?.engine ?? 'none'))}</p>}
