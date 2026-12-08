@@ -6,6 +6,7 @@ import { STATE_CHIP, useCourse, useCourseBase } from '../../components/guide/Ste
 import { STEPS, journey, nextStep } from '../../../shared/journey.ts';
 import { STEP_ICON, fmtDate } from '../../domain/pipeline';
 import { useScope } from './common';
+import { DownloadCopy } from '../../components/shell/CourseCopy';
 
 const GATES = [
   { gate: 'sources', label: 'References approved', step: 'sources' },
@@ -86,6 +87,7 @@ export function Overview() {
           ) : <p className="secondary">Drafted in step 2.</p>}
         </section>
       </div>
+      <DownloadCopy doc={doc} />
     </Page>
   );
 }

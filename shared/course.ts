@@ -606,6 +606,8 @@ export interface CourseDoc {
   roots: string[];
   /** The course's own folder of uploaded files (one of the roots); shown as "Uploaded files", never as a server path. */
   uploadRoot?: string;
+  /** Set when the course came here as a full copy from another computer (server/copy.ts): when the copy was made and added. */
+  copiedFrom?: { madeAt: string; at: string };
   /** The lecturer's category for a file, kept when the files are read again: keyed by the path inside the uploads, or by the
    * full path for a folder on this computer (with "/"; see `hintKey` in server/admission.ts). */
   roleHints?: Record<string, FileCategory>;

@@ -10,6 +10,7 @@ import { STEP_ICON, fmtDate } from '../domain/pipeline';
 import type { CourseSummary } from '../../shared/course.ts';
 import { BrowserCopies } from '../components/shell/Recover';
 import { dropBackup } from '../store/backup';
+import { AddCopy } from '../components/shell/CourseCopy';
 
 export function Home() {
   const { courses, loadCourses, toast } = useApp();
@@ -20,7 +21,7 @@ export function Home() {
     <Page>
       <PageHead eyebrow="Your workspace" title="Your courses, one recipe at a time" mark="one recipe"
         lead="Build an eight-week course in eight guided steps. The assistant drafts; you check and approve each step."
-        actions={<Link to="/new" className="btn btn--accent btn--lg"><Plus />Start a new course</Link>} />
+        actions={<div className="row-wrap" style={{ gap: 12 }}><AddCopy onAdded={loadCourses} /><Link to="/new" className="btn btn--accent btn--lg"><Plus />Start a new course</Link></div>} />
 
       <BrowserCopies serverIds={courses ? courses.map((c) => c.id) : null} onRestored={loadCourses} />
       <section aria-labelledby="courses-h">

@@ -4,8 +4,8 @@
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { checkAccess } from './access.ts';
-import { createReadStream, existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { extname, join, normalize, resolve } from 'node:path';
+import { createReadStream, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, extname, join, normalize, resolve } from 'node:path';
 import type { MaterialRef } from '../shared/quiz.ts';
 import type { CourseDoc, CustomVoice, FinalKind, Item, ItemType, Week, PresenterId, Slide, VideoDoc, VideoStyle } from '../shared/course.ts';
 import { journey, nextStep, STEPS } from '../shared/journey.ts';
@@ -38,7 +38,8 @@ import { ackKey, runQc, stampExamples } from './qc.ts';
 import { currentReplyPrompt, pollDocFromMarkdown } from '../shared/activities.ts';
 import { addCompetency, addPart, normaliseWeights, removeCompetency, removePart, setCompetencies, suggestParts, useParts } from './blueprint.ts';
 import { APP_DIR, ENV, SETTINGS, now, uid } from './util.ts';
-import { LOCAL_FOLDERS, MAX_FILE_MB, MAX_UPLOAD_MB, UploadError, adoptUpload, newUpload, receiveFile, referencesDir, removeReference, safeRel } from './uploads.ts';
+import { LOCAL_FOLDERS, MAX_FILE_MB, MAX_UPLOAD_MB, UPLOAD_DIR, UploadError, adoptUpload, newUpload, receiveFile, referencesDir, removeReference, safeRel, uploadDir } from './uploads.ts';
+import { CopyError, missingRoots, placeCopy, settleCopy, unpackCopy, writeCopy } from './copy.ts';
 
 class HttpError extends Error { status: number; constructor(status: number, msg: string) { super(msg); this.status = status; } }
 const bad = (msg: string) => new HttpError(400, msg);
@@ -162,6 +163,37 @@ on('POST', '/api/courses/restore', async (_, req) => {
   save(d);
   return { ...summary(d), lostRefs };
 });
+/**
+ * A full copy of a course in one file (server/copy.ts, 8 December 2026): made on one computer, added on another, for
+ * example on the hosted app so a colleague can check a course built at home. A newer copy of the same course replaces
+ * the older one only when the lecturer says so ({ replace: true } after the first answer { exists: true }).
+ */
+on('POST', '/api/courses/:id/copy', async (p) => {
+  const doc = course(p.id);
+  if (doc.jobs.some((j) => j.state === 'running')) throw bad('Wait until the work in progress has finished, then make the copy.');
+  return writeCopy(doc);
+});
+on('POST', '/api/courses/import', async (_, req) => {
+  const b = await body(req);
+  let base: string;
+  try { base = uploadDir(String(b.upload ?? '')); } catch (e) { if (e instanceof UploadError) throw bad(e.message); throw e; }
+  const zips = readdirSync(base).filter((n) => n.toLowerCase().endsWith('.zip'));
+  if (zips.length !== 1) throw bad('Choose one course copy: the .zip file made with "Download a full copy".');
+  const tmp = join(UPLOAD_DIR, `${basename(base)}-unpacked-${uid(4).toLowerCase()}`);
+  try {
+    const { doc, files, madeAt } = await unpackCopy(join(base, zips[0]), tmp, MAX_UPLOAD_MB * 1e6);
+    const old = getDoc(doc.id);
+    // the same course is already here: ask first (the upload is kept for the second call)
+    if (old && b.replace !== true) return { exists: true, id: doc.id, title: old.title, updatedAt: old.updatedAt, copyMadeAt: madeAt ?? '' };
+    if (old?.jobs.some((j) => j.state === 'running')) throw bad('Work is still running on this course here. Wait until it has finished, then add the copy again.');
+    settleCopy(doc, madeAt);
+    placeCopy(tmp, doc.id);
+    createDoc(doc);
+    rmSync(base, { recursive: true, force: true });
+    return { ...summary(doc), files, replaced: Boolean(old) };
+  } catch (e) { if (e instanceof CopyError) throw bad(e.message); throw e; }
+  finally { rmSync(tmp, { recursive: true, force: true }); }
+});
 on('POST', '/api/uploads', async () => ({ id: newUpload() }));
 on('PUT', '/api/uploads/:id/file', async (p, req) => {
   const rel = new URL(req.url ?? '/', 'http://x').searchParams.get('path') ?? '';
@@ -186,9 +218,20 @@ on('PATCH', '/api/courses/:id/sources/:sid', async (p, req) => {
   doc.decisions = doc.decisions.filter((d) => d.gate !== 'sources');
   save(doc); return doc;
 });
+/**
+ * Reading the files again would drop every file of a folder that is not on this computer, and the approval with them
+ * (a course copied from another computer reads folders that stay there). Refused, with what to do instead (8 December 2026).
+ */
+function keepFolders(doc: CourseDoc) {
+  const gone = missingRoots(doc);
+  if (!gone.length) return;
+  throw bad(doc.copiedFrom
+    ? 'This course is a copy from another computer: its reference folders are there, so reading the files again here would drop them. Change the references on that computer, then send a new copy.'
+    : `${gone.length === 1 ? 'A reference folder' : `${gone.length} reference folders`} of this course cannot be found (${gone[0]}). Reading the files again would drop ${gone.length === 1 ? 'its' : 'their'} files: put the folder back first.`);
+}
 /** Add uploaded files to a course (they join its own "Uploaded files" folder), then read everything again. */
 on('POST', '/api/courses/:id/references', async (p, req) => {
-  const doc = course(p.id); const b = await body(req); busy(doc, 'scan');
+  const doc = course(p.id); const b = await body(req); busy(doc, 'scan'); keepFolders(doc);
   const dest = referencesDir(doc.id);
   doc.roleHints = { ...(doc.roleHints ?? {}), ...takeRoles(b.roles) };
   let n = 0; try { n = adoptUpload(String(b.upload ?? ''), dest); } catch (e) { if (e instanceof UploadError) throw bad(e.message); throw e; }
@@ -201,7 +244,7 @@ on('POST', '/api/courses/:id/references', async (p, req) => {
   return doc;
 });
 on('DELETE', '/api/courses/:id/references', async (p, req) => {
-  const doc = course(p.id); busy(doc, 'scan');
+  const doc = course(p.id); busy(doc, 'scan'); keepFolders(doc);
   const rel = new URL(req.url ?? '/', 'http://x').searchParams.get('path') ?? '';
   try { removeReference(doc.id, rel); } catch (e) { if (e instanceof UploadError) throw bad(e.message); throw e; }
   doc.decisions = doc.decisions.filter((d) => d.gate !== 'sources');
@@ -248,7 +291,7 @@ on('DELETE', '/api/courses/:id', async (p) => { course(p.id); deleteDoc(p.id); r
 
 /* step 1 */
 on('POST', '/api/courses/:id/scan', async (p) => {
-  const doc = course(p.id); busy(doc, 'scan');
+  const doc = course(p.id); busy(doc, 'scan'); keepFolders(doc);
   doc.decisions = doc.decisions.filter((d) => d.gate !== 'sources');
   runJob(doc, { kind: 'scan', label: 'Reading your files again', steps: ['List the files', 'Read each file', 'Look for missing items'] }, async (ctl) => {
     ctl.step(1); await scanSources(doc, (name) => ctl.note(`Reading “${name}”`)); importPacks(doc); ctl.step(2);
