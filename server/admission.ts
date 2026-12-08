@@ -12,21 +12,30 @@ import type { CourseDoc, FileCategory, GapDoc, SourceDoc, SourceRole } from '../
 import { courseDir } from './store.ts';
 import { sha256, uid, words } from './util.ts';
 
-const SKIP_DIRS = new Set(['node_modules', '.git', '__pycache__', '_to_delete']);
+const SKIP_DIRS = new Set(['node_modules', '.git', '__pycache__']);
 const TEXT_EXT = new Set(['.md', '.txt', '.csv', '.json']);
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.svg', '.webp']);
+const APP_EXT = new Set(['.html', '.htm', '.ipynb']);
+/** Folders starting with "_" are internal (old versions in "_arsip", developer files in "_referensi-bersama", "_to_delete"):
+ * never read as course inputs, as framework packs already did. They are listed so the lecturer can see what was left out (8 December 2026). */
+export const internalFolder = (name: string) => name.startsWith('_') && name !== '__pycache__';
 
-function walk(dir: string, out: string[] = [], empty: string[] = []): string[] {
+function walk(dir: string, out: string[] = [], empty: string[] = [], skipped: string[] = []): string[] {
   const names = readdirSync(dir).filter((n) => !n.startsWith('~$') && !n.startsWith('.'));
   if (!names.length) empty.push(dir);
   for (const name of names) {
     const p = join(dir, name);
     const st = statSync(p);
-    if (st.isDirectory()) { if (!SKIP_DIRS.has(name)) walk(p, out, empty); }
+    if (st.isDirectory()) { if (internalFolder(name)) skipped.push(p); else if (!SKIP_DIRS.has(name)) walk(p, out, empty, skipped); }
     else out.push(p);
   }
   return out;
 }
+
+/** Where the lecturer's category for a file is kept: its path inside the uploads, or its full path for a folder on this
+ * computer. Before 8 December 2026 only uploaded files kept it, so reading a local folder again undid the lecturer's choice. */
+export const hintKey = (doc: Pick<CourseDoc, 'uploadRoot'>, root: string, rel: string) =>
+  (root === doc.uploadRoot ? rel : join(root, rel)).replace(/\\/g, '/');
 
 /** Files whose own name says nothing (README, about, …): show them with their folder name. */
 const GENERIC = /^(readme|about|petunjuk|index|notes?|catatan|sumber.*|style ?guide.*|notebook style guide.*)$/i;
@@ -36,8 +45,9 @@ const folderLabel = (rel: string) => { const parts = rel.split(/[\\/]/); return 
 function roleFor(rel: string, ext: string): SourceRole {
   const r = rel.toLowerCase();
   const inApp = r.includes('interaktif') || r.includes('interactive');
-  if (inApp && GENERIC.test(basename(rel, extname(rel)))) return 'notes';
-  if (r.includes('interaktif') || r.includes('interactive') || ext === '.ipynb' || ext === '.html') return 'app';
+  // an app's about/README are notes; its index.html is the app itself (before 8 December 2026 "index" made it notes too)
+  if (inApp && GENERIC.test(basename(rel, extname(rel))) && !APP_EXT.has(ext)) return 'notes';
+  if (inApp || APP_EXT.has(ext)) return 'app';
   if (r.includes('dataset') || ext === '.csv' || ext === '.xlsx') return r.includes('interaktif') ? 'app' : 'dataset';
   if (IMAGE_EXT.has(ext)) return 'figure';
   if (r.includes('referensi') || r.includes('reference')) return r.includes('article') || r.includes('paper') ? 'article' : 'book';
@@ -92,9 +102,10 @@ export async function scanSources(doc: CourseDoc, onFile?: (name: string) => voi
   const gaps: GapDoc[] = [];
   for (const root of doc.roots) {
     if (!existsSync(root)) { gaps.push({ id: uid(4), severity: 'must', title: 'A folder cannot be found', detail: root, status: 'open' }); continue; }
-    const empty: string[] = [];
-    const files = walk(root, [], empty);
+    const empty: string[] = []; const skipped: string[] = [];
+    const files = walk(root, [], empty, skipped);
     for (const dir of empty) gaps.push({ id: uid(4), severity: 'check', title: `Empty folder: ${basename(dir)}`, detail: `“${relative(root, dir)}” has no files. If something should be there (for example an interactive app), add it and scan again.`, status: 'open' });
+    for (const dir of skipped) gaps.push({ id: uid(4), severity: 'check', title: `Folder left out: ${basename(dir)}`, detail: `“${relative(root, dir)}” starts with “_”, so it is treated as internal (old versions, developer files) and not read. Rename it without the “_” if the assistant should use its files.`, status: 'open' });
     for (const file of files) {
       const rel = relative(root, file);
       const ext = extname(file).toLowerCase();
@@ -103,7 +114,7 @@ export async function scanSources(doc: CourseDoc, onFile?: (name: string) => voi
       const base = basename(file, ext);
       const title = GENERIC.test(base) && folderLabel(rel) ? `${folderLabel(rel)}: ${base}` : base;
       // the lecturer's own category wins over the guess from the folder and file name
-      const hint = root === doc.uploadRoot ? doc.roleHints?.[rel.replace(/\\/g, '/')] : undefined;
+      const hint = doc.roleHints?.[hintKey(doc, root, rel)];
       const s: SourceDoc = { id: `S${String(sources.length + 1).padStart(2, '0')}`, title, role: hint ? (hint === 'answer_key' ? 'notes' : hint) : roleFor(rel, ext), kind: 'file', status: 'ready', relPath: rel, root, ext, bytes: buf.length, sha256: sha256(buf) };
       if (hint === 'answer_key' || (!hint && ANSWER_KEY.test(base))) s.lecturerOnly = true;
       if (hint) s.roleSet = true;
@@ -156,7 +167,7 @@ export function roleGaps(doc: CourseDoc) {
 export function setCategory(doc: CourseDoc, id: string, cat: FileCategory) {
   const s = doc.sources.find((x) => x.id === id && x.kind === 'file'); if (!s) throw new Error('Unknown file.');
   s.role = cat === 'answer_key' ? 'notes' : cat; s.lecturerOnly = cat === 'answer_key' || undefined; s.roleSet = true;
-  if (s.relPath && s.root === doc.uploadRoot) doc.roleHints = { ...(doc.roleHints ?? {}), [s.relPath.replace(/\\/g, '/')]: cat };
+  if (s.relPath && s.root) doc.roleHints = { ...(doc.roleHints ?? {}), [hintKey(doc, s.root, s.relPath)]: cat };
   doc.gaps = doc.gaps.filter((g) => !(g.title.startsWith('Lecturer only:') && g.title.endsWith(s.title)));
   if (s.lecturerOnly) doc.gaps.push({ id: uid(4), severity: 'check', title: `Lecturer only: ${s.title}`, detail: 'Marked as an answer key. It is never quoted to students and stays out of the student package.', status: 'open' });
   roleGaps(doc);

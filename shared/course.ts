@@ -593,7 +593,8 @@ export interface CourseDoc {
   roots: string[];
   /** The course's own folder of uploaded files (one of the roots); shown as "Uploaded files", never as a server path. */
   uploadRoot?: string;
-  /** The lecturer's category for a file (path inside its folder, with "/"), kept when the files are read again. */
+  /** The lecturer's category for a file, kept when the files are read again: keyed by the path inside the uploads, or by the
+   * full path for a folder on this computer (with "/"; see `hintKey` in server/admission.ts). */
   roleHints?: Record<string, FileCategory>;
   /** The lecturer's own notes for the AI, per step (optional): "outline", "design", "content", "final". */
   aiNotes?: Record<string, string>;
