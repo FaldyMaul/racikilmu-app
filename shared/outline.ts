@@ -459,9 +459,14 @@ export function courseOverviewMarkdown(doc: Pick<CourseDoc, 'title' | 'language'
   }
   const parts = doc.final.branches.filter((b) => b.selected).map((b) => FINAL_STUDENT[lang][b.kind] ?? b.label);
   const last = doc.weeksCount;
+  // weekly quizzes worth 0% are practice (8 December 2026): say so, never "worth 0%"
+  const practice = doc.profile.weeklyQuizPct === 0;
+  const quizLine = id
+    ? (practice ? 'Kuis mingguan adalah latihan untuk mengecek pemahaman Anda dan tidak masuk nilai akhir.' : `Kuis mingguan bersama-sama bernilai ${doc.profile.weeklyQuizPct}%.`)
+    : (practice ? 'The weekly quizzes are practice to check your understanding and do not count toward the final grade.' : `The weekly quizzes together are worth ${doc.profile.weeklyQuizPct}%.`);
   const finalLine = id
-    ? `Minggu ${last} tidak berisi materi baru: Anda mengerjakan asesmen akhir${parts.length ? ` (${parts.join(', ')})` : ''}, bernilai ${doc.profile.finalPct}% dari nilai akhir. Kuis mingguan bersama-sama bernilai ${doc.profile.weeklyQuizPct}%.`
-    : `Week ${last} has no new lessons: you take the final assessment${parts.length ? ` (${parts.join(', ')})` : ''}, worth ${doc.profile.finalPct}% of the final grade. The weekly quizzes together are worth ${doc.profile.weeklyQuizPct}%.`;
+    ? `Minggu ${last} tidak berisi materi baru: Anda mengerjakan asesmen akhir${parts.length ? ` (${parts.join(', ')})` : ''}, bernilai ${doc.profile.finalPct}% dari nilai akhir. ${quizLine}`
+    : `Week ${last} has no new lessons: you take the final assessment${parts.length ? ` (${parts.join(', ')})` : ''}, worth ${doc.profile.finalPct}% of the final grade. ${quizLine}`;
   // the real range of the planned weeks, not one average (weeks differ by what each topic needs)
   const mins = teach.map((w) => w.items.reduce((s, i) => s + i.minutes, 0));
   const lo = mins.length ? Math.min(...mins) : 0; const hi = mins.length ? Math.max(...mins) : 0;

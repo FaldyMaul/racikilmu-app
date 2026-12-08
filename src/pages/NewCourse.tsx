@@ -6,7 +6,7 @@ import { Page, PageHead, Segmented, ease } from '../components/ui';
 import { api, useApp } from '../store/app';
 import type { CourseSummary } from '../../shared/course.ts';
 import { FilePicker, UploadBar, UploadIncomplete, UploadOutcome, fmtBytes, rolesOf, uploadAll, useUploadConfig, type Picked, type UploadProgress, type UploadSession } from '../components/upload/Upload';
-import { CATEGORY_USE, FILE_CATEGORIES } from '../../shared/course.ts';
+import { CATEGORY_USE, FILE_CATEGORIES, weeklyQuizShare } from '../../shared/course.ts';
 
 const STEPS = ['About the course', 'Reference files', 'Video and grading', 'Check and create'] as const;
 
@@ -26,7 +26,11 @@ export function NewCourse() {
   const [p, setP] = useState({ videosPerWeek: '2', minMinutes: '3', maxMinutes: '7', subtitleLanguage: 'id-ID', weeklyQuizPct: '70', maxWeekWords: '2800' });
   const go = (n: number) => { setDir(n > step ? 1 : -1); setStep(n); };
   const cleanRoots = roots.map((r) => r.trim().replace(/^"|"$/g, '')).filter(Boolean);
-  const problem = step === 0 && !f.title.trim() ? 'Give the course a title.' : step === 1 && !cleanRoots.length && !picked.length ? 'Choose your reference files.' : null;
+  // weekly quizzes may be 0% (practice only); the final assessment gets the rest
+  const quizPct = weeklyQuizShare(p.weeklyQuizPct);
+  const finalPct = quizPct === null ? null : Math.round((100 - quizPct) * 10) / 10;
+  const problem = step === 0 && !f.title.trim() ? 'Give the course a title.' : step === 1 && !cleanRoots.length && !picked.length ? 'Choose your reference files.'
+    : step === 2 && quizPct === null ? 'Weekly quizzes must be a number from 0 to 100.' : null;
 
   /** Send the files (only those not sent yet), then create the course. skipFailed: go on with the files that arrived. */
   const create = async (skipFailed = false) => {
@@ -118,8 +122,9 @@ export function NewCourse() {
                   <fieldset className="pf"><legend>Grading</legend>
                     <div className="row" style={{ gap: 12 }}>
                       <div className="field"><label htmlFor="wq">Weekly quizzes (%)</label><input id="wq" className="input tabular" value={p.weeklyQuizPct} onChange={(e) => setP({ ...p, weeklyQuizPct: e.target.value })} /></div>
-                      <div className="field"><span className="field-label">Final assessment (%)</span><span className="input tabular" aria-readonly="true">{100 - (Number(p.weeklyQuizPct) || 0)}</span></div>
+                      <div className="field"><span className="field-label">Final assessment (%)</span><span className="input tabular" aria-readonly="true">{finalPct ?? '–'}</span></div>
                     </div>
+                    <span className="field-hint">Type 0 if the weekly quizzes are practice only: they are still written, but they do not count, and the final assessment is worth 100%.</span>
                   </fieldset>
                 </div>
               </div>
@@ -135,7 +140,7 @@ export function NewCourse() {
                   {failed.length > 0 && session && <div className="span-all"><UploadOutcome sent={session.sent.length} failed={failed} onRetry={() => create()} onSkip={() => create(true)} /></div>}
                   <div><dt>Videos</dt><dd>{p.videosPerWeek} per week, {p.minMinutes}–{p.maxMinutes} minutes, {p.subtitleLanguage === 'id-ID' ? 'Indonesian' : 'English'} subtitles</dd></div>
                   <div><dt>Reading load</dt><dd>At most {Number(p.maxWeekWords || 2800).toLocaleString('en-US')} words per week</dd></div>
-                  <div><dt>Grading</dt><dd>{p.weeklyQuizPct}% weekly quizzes, {100 - (Number(p.weeklyQuizPct) || 0)}% final assessment</dd></div>
+                  <div><dt>Grading</dt><dd>{quizPct === 0 ? 'Weekly quizzes are practice only (not graded)' : `${quizPct}% weekly quizzes`}, {finalPct}% final assessment</dd></div>
                 </dl>
               </div>
             )}

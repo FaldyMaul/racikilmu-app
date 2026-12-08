@@ -79,6 +79,19 @@ export function guessCategory(path: string): FileCategory {
 
 export const citeable = (s: SourceDoc) => s.status === 'ready' && s.kind === 'file' && !['figure', 'index', 'notes'].includes(s.role) && !s.lecturerOnly;
 
+/**
+ * The weekly quizzes' share of the final grade, as the lecturer typed it: 0 to 100 (the final assessment gets the rest).
+ * Empty means the default 70. null means it cannot be used (not a number, or outside 0–100).
+ * 0 is allowed since 8 December 2026: some modules (Module 12) grade only their tasks and capstone, and their quizzes are
+ * practice. Before, a 0 silently became 70.
+ */
+export function weeklyQuizShare(v: unknown): number | null {
+  if (v === undefined || v === null || String(v).trim() === '') return 70;
+  const n = Number(String(v).trim().replace(',', '.'));
+  if (!Number.isFinite(n) || n < 0 || n > 100) return null;
+  return Math.round(n * 10) / 10;
+}
+
 export interface GapDoc { id: string; severity: 'must' | 'important' | 'check' | 'minor'; title: string; detail: string; status: 'open' | 'handled' }
 
 export interface SubCompetency { id: string; title: string; weight: number; bloom: Bloom; indicator: string; struggling: string }
@@ -571,8 +584,8 @@ export interface CourseProfile {
   voiceLanguage: 'en-US' | 'id-ID';
   subtitleLanguage: 'id-ID' | 'en-US';
   presenter: boolean;         // the presenter appears in the videos (on by default, decision D2); each video can still choose "No presenter"
-  weeklyQuizPct: number;
-  finalPct: number;
+  weeklyQuizPct: number;      // 0 to 100; 0 = the weekly quizzes are practice and not graded (see weeklyQuizShare)
+  finalPct: number;           // 100 - weeklyQuizPct
   voiceId: string;
   videoWeeks?: number[];      // weeks whose videos are made in this round; empty or missing = all weeks
   /** Most student words in one week across the written items (brief 07; default 2,800). */

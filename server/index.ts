@@ -17,7 +17,7 @@ import { testMarking } from './marking.ts';
 import { applyItemSuggestion, suggestItem, assistantReply, designPart, findItem, isContentItem, fitBudget, generateDesign, finalChecks, generateFinalBranch, generateOutline, generateQuiz, generateWeekContent, contentChecks, outlineChecks, outlineHash, rewriteItem, syncFinalWeek, FINAL_DEFAULTS, addGlossaryTerms, fixWeekDashes, simplifyItem, removeFigure, redrawFigures, generateCourseOverview, courseOverviewChecks } from './pipeline.ts';
 import { cleanTerms, textStyle } from '../shared/style.ts';
 import { JOBS, insertIndex } from '../shared/outline.ts';
-import { FILE_CATEGORIES, citeable, type FileCategory } from '../shared/course.ts';
+import { FILE_CATEGORIES, citeable, weeklyQuizShare, type FileCategory } from '../shared/course.ts';
 import { DEFAULT_THEME } from '../shared/themes.ts';
 import { planFromSetup, planVideo } from './video.ts';
 import { applyDesign, assemble, designSlides, ensureVideos, prepareVideoDocs, invalidateRender, makeStoryboard, makeVisuals, makeVoice, recommendAvatars, resetFrom, storyboardChecks, styleOf, writeHtml } from './video.ts';
@@ -218,6 +218,9 @@ on('POST', '/api/courses', async (_, req) => {
   if (!String(b.title ?? '').trim()) throw bad('Give the course a title.');
   if (!roots.length && !upload) throw bad('Add your reference files first.');
   for (const r of roots) if (!existsSync(r) || !statSync(r).isDirectory()) throw bad(`This folder cannot be found: ${r}`);
+  // 0 is allowed (quizzes as practice only); before 8 December 2026 a 0 silently became 70
+  const quizPct = weeklyQuizShare(b.weeklyQuizPct);
+  if (quizPct === null) throw bad('Weekly quizzes must be a number from 0 to 100 (0 = practice only, not graded).');
   const id = uid(5);
   if (upload) {
     const dest = referencesDir(id);
@@ -227,7 +230,7 @@ on('POST', '/api/courses', async (_, req) => {
   const doc: CourseDoc = {
     id, uploadRoot: upload ? roots[0] : undefined, roleHints: upload ? takeRoles(b.roles) : undefined, title: String(b.title).trim(), code: String(b.code ?? '').trim(), sks: Number(b.sks) || 3, weeksCount: Math.max(4, Math.min(16, Number(b.weeks) || 8)),
     language: b.language === 'en-US' ? 'en-US' : 'id-ID', audience: String(b.audience ?? ''), createdAt: now(), updatedAt: now(),
-    profile: { videosPerWeek: Math.max(1, Math.min(3, Number(b.videosPerWeek) || 2)), minMinutes: Number(b.minMinutes) || 3, maxMinutes: Number(b.maxMinutes) || 7, voiceLanguage: 'en-US', subtitleLanguage: b.subtitleLanguage === 'en-US' ? 'en-US' : 'id-ID', presenter: true, weeklyQuizPct: Number(b.weeklyQuizPct) || 70, finalPct: 100 - (Number(b.weeklyQuizPct) || 70), voiceId: SETTINGS.defaultVoiceId, maxWeekWords: b.maxWeekWords ? clampInt(b.maxWeekWords, 1000, 6000) : undefined },
+    profile: { videosPerWeek: Math.max(1, Math.min(3, Number(b.videosPerWeek) || 2)), minMinutes: Number(b.minMinutes) || 3, maxMinutes: Number(b.maxMinutes) || 7, voiceLanguage: 'en-US', subtitleLanguage: b.subtitleLanguage === 'en-US' ? 'en-US' : 'id-ID', presenter: true, weeklyQuizPct: quizPct, finalPct: Math.round((100 - quizPct) * 10) / 10, voiceId: SETTINGS.defaultVoiceId, maxWeekWords: b.maxWeekWords ? clampInt(b.maxWeekWords, 1000, 6000) : undefined },
     roots, sources: [], gaps: [], content: {}, videos: [], quizzes: {}, final: { branches: [] }, decisions: [], jobs: [], assistant: [],
     usage: { llmCalls: 0, llmCostUsd: 0, images: 0, speechClips: 0 },
   };
