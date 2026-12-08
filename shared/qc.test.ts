@@ -158,3 +158,56 @@ test('course terms the marking guide accepts are not a leak; a copied sample ans
   assert.match(markingLeaks('## Panduan penilaian\n\nSkor 10.', GRADING)[0], /marking guide/);
   assert.match(markingLeaks('Jawaban lengkap: menyebut piutang, waktu bayar dan dampaknya pada kas dengan angka dari kasus.', GRADING)[0], /lecturer/);
 });
+
+/* ---- made-up examples, lessons of the Module 6 training copy (2026-12-07) ---- */
+import { storyOpeners, unlabelTitle, unbackedCompanies, unlabelHeadings } from './qc.ts';
+
+test('more label words are found: fiktifnya, rekaan, fictitious, made-up', () => {
+  assert.deepEqual(inventedLabels('Nama fiktifnya Kopi Senja, angka rekaan, a fictitious firm, a made-up shop.'), ['fiktifnya', 'rekaan', 'fictitious', 'made-up']);
+  assert.deepEqual(inventedLabels('Hipotesis riset dan aplikasi simulasi arus kas.'), [], 'hipotesis and simulasi are ordinary words');
+});
+
+test('a title, heading or table head loses its made-up label and keeps the rest', () => {
+  assert.equal(unlabelTitle('Membedah Laporan Keuangan Startup Fiktif'), 'Membedah Laporan Keuangan Startup');
+  assert.equal(unlabelTitle('Skenario (contoh fiktif)'), 'Skenario');
+  assert.equal(unlabelTitle('Contoh Fiktif: Laba Positif, Kas Nol'), 'Contoh: Laba Positif, Kas Nol');
+  assert.equal(unlabelTitle('Fictional Example: Racik Rasa Coffee Shop'), 'Example: Racik Rasa Coffee Shop');
+  assert.equal(unlabelTitle('PT Inovasi Cerah (fictional)'), 'PT Inovasi Cerah');
+  assert.equal(unlabelTitle('Arus Kas dan Runway'), 'Arus Kas dan Runway');
+  assert.equal(unlabelTitle('Hipotesis (H1) penelitian'), 'Hipotesis (H1) penelitian');
+});
+
+test('headings and table rows of the student part lose labels; prose and the lecturer notes stay as written', () => {
+  const md = '# Studi Kasus Fiktif\n\n## Skenario (contoh fiktif)\n\nIni kasus fiktif.\n\n| Pos | PT Kopi Senja (fiktif) |\n|---|---|\n| Kas | Rp10 juta |\n\n## Catatan untuk dosen\n\n### Kasus fiktif\n';
+  assert.equal(unlabelHeadings(md), '# Studi Kasus\n\n## Skenario\n\nIni kasus fiktif.\n\n| Pos | PT Kopi Senja |\n|---|---|\n| Kas | Rp10 juta |\n\n## Catatan untuk dosen\n\n### Kasus fiktif\n');
+});
+
+test('story openers are found at the start of a sentence, not inside one', () => {
+  assert.deepEqual(storyOpeners('Bayangkan Anda punya kedai. **Bayangkan** juga harga naik. Imagine a shop.'), ['Bayangkan', 'Bayangkan', 'Imagine']);
+  assert.deepEqual(storyOpeners('Sulit dibayangkan bahwa kas habis. Coba bayangkan lagi.'), []);
+  assert.deepEqual(storyOpeners('Misalkan harga naik 10%, maka margin turun. Suppose the price rises.'), [], 'worked reasoning is not a story');
+});
+
+test('a stand-in story counts as an imagined example in the hidden record', () => {
+  const p = exampleProvenance('Sebuah kedai kopi, sebut saja Kopi Senja, menjual 200 gelas sehari. A bakery, let\'s call it Roti Pagi, sells bread.');
+  assert.equal(p.imagined.length, 2);
+  assert.match(p.imagined[0], /sebut saja Kopi Senja/);
+});
+
+test('company names no reference gives and no stand-in introduces are found', () => {
+  const refs = 'laporan pt garuda indonesia (persero) tbk tahun 2020 mencatat ekuitas negatif.';
+  // a real company the references name is fine; a made-up "PT" name told as if registered is not
+  assert.deepEqual(unbackedCompanies('PT Garuda Indonesia mencatat rugi. PT Kopi Nusantara menjual kopi kemasan.', refs), ['PT Kopi Nusantara']);
+  // introduced as a stand-in: fine, also when the name comes back later in the text
+  assert.deepEqual(unbackedCompanies('Sebuah startup, sebut saja **PT Inovasi Cerah**, menjual perangkat lunak. PT Inovasi Cerah lalu merugi.', refs), []);
+  // "Tbk" says listed on the stock exchange: never for a made-up business, stand-in or not
+  assert.deepEqual(unbackedCompanies('Sebuah pabrik, sebut saja PT Maju Jaya Tbk, berdiri 2010.', refs), ['PT Maju Jaya Tbk']);
+  assert.deepEqual(unbackedCompanies('PT wajib melapor. CV kecil sering lupa.', refs), [], '"PT" and "CV" as plain words');
+  assert.deepEqual(unbackedCompanies('Klien kami PT Logistik Cepat Nusantara\n\nPerusahaan ini tumbuh.', refs), ['PT Logistik Cepat Nusantara'], 'a name ends at the line break');
+});
+
+test('a label alone on its line loses the label word', () => {
+  assert.equal(unlabelHeadings('**Contoh fiktif:**\n\nKopi Senja menjual 200 gelas.'), '**Contoh:**\n\nKopi Senja menjual 200 gelas.');
+  assert.equal(unlabelHeadings('*Kasus fiktif*\n\nKopi Senja.'), '*Kasus*\n\nKopi Senja.');
+  assert.equal(unlabelHeadings('**Penting:**\n\nTeks.'), '**Penting:**\n\nTeks.');
+});

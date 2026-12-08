@@ -10,7 +10,7 @@ import type { CourseDoc } from '../shared/course.ts';
 import { studentPart, textStyle } from '../shared/style.ts';
 import { quizChecksFor } from '../shared/quiz.ts';
 import { exampleProvenance } from '../shared/qc.ts';
-import { outlineChecks, contentChecks } from './pipeline.ts';
+import { outlineChecks, contentChecks, refTextOf } from './pipeline.ts';
 import { storyboardChecks } from './video.ts';
 import { figuresDir } from './reading_visuals.ts';
 import { ackKey, fromChecks, newRows, openFixes, openLooks, ownModuleOf, type QcAck, type QcRow } from './qc_rules.ts';
@@ -46,7 +46,7 @@ export function runQc(doc: CourseDoc, others: CourseDoc[] = []): QcRow[] {
     texts: Object.values(o.content ?? {}).flatMap((cw) => Object.values(cw.items ?? {}).map((i) => studentPart(i.markdown))),
   }));
   const plan = (doc.sources ?? []).filter((s) => s.role === 'curriculum').map((s) => s.title);
-  rows.push(...newRows(doc, { files, others: others2, now: new Date().getFullYear(), ownModule, plan, lang: doc.language === 'id-ID' ? 'id' : 'en', grading: doc.final?.branches ?? [] }));
+  rows.push(...newRows(doc, { files, others: others2, refText: refTextOf(doc), now: new Date().getFullYear(), ownModule, plan, lang: doc.language === 'id-ID' ? 'id' : 'en', grading: doc.final?.branches ?? [] }));
   return rows;
 }
 

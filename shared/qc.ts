@@ -32,11 +32,79 @@ const LEFTOVER: [string, RegExp][] = [
 /** Kinds of leftover Markdown, code or symbols in the visible text of a rendered page. */
 export function leftoverSymbols(text: string): string[] { return LEFTOVER.filter(([, re]) => re.test(text)).map(([k]) => k); }
 
+/** Words that call an example made up ("hipotesis" and "simulasi" are ordinary words and stay out). */
+const LABEL = 'fiktif(?:nya)?|hipotetis|hipotetik|rekaan|fictional|fictitious|hypothetical|made-up';
+const LABEL_RE = new RegExp(`\\b(${LABEL})\\b`, 'gi');
 /** Words that say an example is invented; students should read natural wording instead (the fact is kept as metadata). */
 export function inventedLabels(text: string): string[] {
-  const found: string[] = [];
-  for (const m of text.matchAll(/\b(fiktif|hipotetis|fictional|hypothetical)\b/gi)) found.push(m[1].toLowerCase());
-  return found;
+  return [...text.matchAll(LABEL_RE)].map((m) => m[1].toLowerCase());
+}
+
+/**
+ * A title, heading or table head without its made-up label: "Studi Kasus Fiktif" → "Studi Kasus", "Skenario (contoh
+ * fiktif)" → "Skenario". Module 6 lesson (2026-12-07): the outline titled an item "…Startup Fiktif", and students read
+ * the label in the title, the heading and the table even where the text told the story plainly. A title without a label
+ * comes back exactly as it was.
+ */
+export function unlabelTitle(t: string): string {
+  if (!inventedLabels(t).length) return t;
+  return t
+    .replace(/\s*\(([^()]*)\)/g, (m, inner: string) => (inventedLabels(inner).length ? '' : m))
+    .replace(new RegExp(`\\s*\\b(?:${LABEL})\\b`, 'gi'), '')
+    .replace(/\s+([:,.;)])/g, '$1').replace(/[ \t]{2,}/g, ' ').replace(/[\s:;,·–—-]+$/, '').trim();
+}
+
+const LECTURER_HEAD = /^##\s*(Catatan untuk dosen|Notes for the lecturer)\b/im;
+/**
+ * Headings and table rows of the student part without made-up labels (no other word changes). Prose is left to the
+ * editor, which retells the sentence (`styleLeftovers`); the lecturer's notes may say a case is invented.
+ */
+export function unlabelHeadings(md: string): string {
+  const i = md.search(LECTURER_HEAD); const body = i >= 0 ? md.slice(0, i) : md; const tail = i >= 0 ? md.slice(i) : '';
+  const fixed = body.split('\n').map((line) => {
+    const head = line.match(/^(\s*#{1,6}\s+)(.*)$/);
+    if (head) return head[1] + unlabelTitle(head[2]);
+    // a label on a line of its own ("**Contoh fiktif:**"): too short for the editor's sentence list
+    const label = line.match(/^(\s*)(\*{1,2}|_)([^*_\n]{1,40}?)(\2)(\s*)$/);
+    if (label && inventedLabels(label[3]).length) {
+      const t = unlabelTitle(label[3].replace(/[:.]$/, '')); const end = label[3].match(/[:.]$/)?.[0] ?? '';
+      return t ? `${label[1]}${label[2]}${t}${end}${label[4]}${label[5]}` : '';
+    }
+    if (/^\s*\|/.test(line) && inventedLabels(line).length) return line.split('|').map((cell) => (inventedLabels(cell).length ? ` ${unlabelTitle(cell)} ` : cell)).join('|');
+    return line;
+  }).join('\n');
+  return fixed + tail;
+}
+
+/**
+ * "Bayangkan …" / "Imagine …" at the start of a sentence: the story opener the writing rules replace with a plain
+ * everyday story. "Misalkan" / "Suppose" stay out: they start worked reasoning ("Misalkan harga naik 10%, maka …").
+ */
+export function storyOpeners(text: string): string[] {
+  return [...text.matchAll(/(?:^|[.!?:]\s+|\n)\s*(?:[*_>#-]+\s*)*(Bayangkanlah|Bayangkan|Anggap saja|Imagine|Picture this)\b/g)].map((m) => m[1]);
+}
+
+const STAND_IN_NAME = /(?:sebut saja|let['’]?s call (?:it|her|him|them))\s+["“']?([^,.;:"”'()\n]+)/gi;
+// a name stays on its line (dry run on Module 6: "PT Logistik Cepat Nusantara" ran on into the next paragraph's first word)
+const COMPANY = /\b(PT|CV)\.?[ \t]+([A-Z][\p{L}\d&'’-]*(?:[ \t]+(?!Tbk\b)[A-Z][\p{L}\d&'’-]*){0,4})([ \t]+Tbk\b\.?)?/gu;
+/**
+ * Names written like registered companies ("PT Kopi Nusantara", "CV Maju", "… Tbk") that no reference names and the
+ * text does not introduce as a stand-in ("sebut saja …"). Either a made-up business that reads as a real one, or a real
+ * one whose facts the references do not give. "Tbk" (listed on the stock exchange) is never right for a made-up business.
+ * Module 6 lesson (2026-12-07): "PT Kopi Nusantara adalah perusahaan …" reads like a registered company once the
+ * "fiktif" label is taken away. `refText` is every reference text (files and ticked web pages), in any case.
+ */
+export function unbackedCompanies(md: string, refText: string): string[] {
+  const plain = md.replace(/[*_`]/g, ''); const ref = refText.toLowerCase();
+  const standIns = [...plain.matchAll(STAND_IN_NAME)].map((m) => m[1].trim().toLowerCase());
+  const out: string[] = [];
+  for (const m of plain.matchAll(COMPANY)) {
+    const core = m[2].trim(); const lower = core.toLowerCase(); const full = `${m[1]} ${core}${m[3] ? ' Tbk' : ''}`;
+    if (ref.includes(lower)) continue;
+    if (!m[3] && standIns.some((s) => s.includes(lower))) continue;
+    if (!out.includes(full)) out.push(full);
+  }
+  return out;
 }
 
 /* ================================== titles ================================== */
@@ -142,13 +210,17 @@ export function staleStats(text: string, now: number): { year: number; sentence:
 
 export interface ExampleProvenance { imagined: string[]; cited: number }
 const IMAGINE = /(?:^|[.!?]\s+|\n)\s*((?:Bayangkan|Misalkan|Andaikan|Anggap saja|Imagine|Suppose|Picture this)\b[^.!?\n]{0,90})/g;
+const STAND_IN_SENTENCE = /[^.!?\n]*\b(?:[Ss]ebut saja|[Ll]et['’]?s call (?:it|her|him|them))\b[^.!?\n]*/g;
 const CITED = /\((?:Sumber|Source):|\b(?:[Mm]enurut|[Aa]ccording to|[Dd]ilaporkan oleh|[Rr]eported by)\s+[A-Z]|\([A-Z][\w&.\s-]{1,40},\s*(?:19|20)\d{2}\)/g;
 /**
  * Where the examples of a text come from, as machine metadata (AGENTS.md: provenance is stored, never printed as "fiktif"):
  * the openings of imagined situations ("Bayangkan …") and how many cited real cases or sources it names.
  */
 export function exampleProvenance(md: string): ExampleProvenance {
-  const imagined = [...md.matchAll(IMAGINE)].map((m) => m[1].trim().replace(/\s+/g, ' '));
+  // the writing rules now tell a made-up story plainly and introduce its business as a stand-in ("sebut saja Kopi Senja"):
+  // that sentence is the mark of an imagined example (2026-12-07: without it new modules would record none)
+  const standIn = [...md.replace(/[*_`]/g, '').matchAll(STAND_IN_SENTENCE)].map((m) => m[0].trim().replace(/\s+/g, ' ').slice(0, 120));
+  const imagined = [...[...md.matchAll(IMAGINE)].map((m) => m[1].trim().replace(/\s+/g, ' ')), ...standIn];
   return { imagined: [...new Set(imagined)].slice(0, 12), cited: [...md.matchAll(CITED)].length };
 }
 

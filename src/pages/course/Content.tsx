@@ -13,6 +13,7 @@ import { WeekMapChips, WeekMapPanel } from './WeekMap';
 import { WriteAllButton } from './WriteAll';
 import { CourseTerms } from './Terms';
 import { CourseStart } from './CourseStart';
+import { WebCases } from '../../components/web/WebCases';
 
 const FINDING = { fix: { label: 'Fix', tone: 'danger' }, check: { label: 'Check', tone: 'warning' }, note: { label: 'Note', tone: 'info' } } as const;
 
@@ -108,6 +109,8 @@ export function Content() {
                   <button className="btn btn--block" disabled={busy} onClick={write}><RefreshCw />Write a new draft</button>
                 </>
               ) : state === 'APPROVED' ? <p className="muted" style={{ fontSize: 12 }}>Approved. Editing an item sends it back for your review.</p> : null}
+              {/* real cases from the web join the references before (or between) drafts: files first, then the web */}
+              <WebCases doc={doc} where={{ week: w.week }} title="Real cases on the web for this week" />
             </div>
           </aside>
 

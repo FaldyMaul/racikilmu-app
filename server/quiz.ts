@@ -7,6 +7,7 @@
 import type { Check, CourseDoc, Question, QuizSettings } from '../shared/course.ts';
 import { balanceKeys, cleanQuestion, lengthHint, materialRefs, placeKey, planCounts, refsPrompt, type MaterialRef } from '../shared/quiz.ts';
 import { studentPart } from '../shared/style.ts';
+import { inventedLabels, quizStudentText, storyOpeners } from '../shared/qc.ts';
 import { llmJson } from './fal.ts';
 import { competencyName, courseText, cut, system, termsFor, weekSection } from './pipeline.ts';
 
@@ -169,12 +170,23 @@ export { balanceKeys };
 
 /** The checks whose flags the writer fixes by itself right after writing (one extra pass; the lecturer can still improve more by hand). */
 const AUTO_FIX = ['longest', 'nuance', 'refs', 'stem_length', 'feedback', 'absolute', 'length'];
+/**
+ * A question whose stem, options, feedback or explanation calls its example made up or opens it with "Bayangkan …"
+ * (Module 6 lesson 2026-12-07: 7 of its quiz questions did). The pre-publish check reports it too; this fixes it first.
+ */
+export function madeUpFlag(q: Pick<Question, 'text' | 'explanation' | 'options'>): string[] {
+  const t = quizStudentText(q);
+  return inventedLabels(t).length || storyOpeners(t).length
+    ? ['The example is worded as made up: tell the situation plainly as an everyday story, without "fiktif"/"fictional" or "Bayangkan"/"Imagine"; an invented business is introduced once as "sebut saja <nama>" ("let\'s call it <name>"). Keep every number and what makes the correct answer correct.']
+    : [];
+}
+
 /** One automatic pass over the questions the wording rules flag (brief 04). Returns the ids that changed. Positions of the correct answers stay. */
 export async function autoRefine(doc: CourseDoc, bank: Bank, qs: Question[], checksOf: () => Check[]): Promise<string[]> {
   const checks = checksOf();
   // a length flag carries this question's real lengths and a target band (QA 2026-12-07: the general rule alone was not followed)
-  const flagged = (q: Question) => checks.filter((c) => AUTO_FIX.includes(c.id) && c.level !== 'ok' && c.itemKeys?.includes(q.id))
-    .map((c) => { const h = c.id === 'longest' || c.id === 'length' ? lengthHint(q) : undefined; return `${c.name}: ${c.what}${h ? ` Here ${h}.` : ''}`; });
+  const flagged = (q: Question) => [...checks.filter((c) => AUTO_FIX.includes(c.id) && c.level !== 'ok' && c.itemKeys?.includes(q.id))
+    .map((c) => { const h = c.id === 'longest' || c.id === 'length' ? lengthHint(q) : undefined; return `${c.name}: ${c.what}${h ? ` Here ${h}.` : ''}`; }), ...madeUpFlag(q)];
   if (!qs.some((q) => !q.edited && flagged(q).length)) return [];
   const changed = await refineQuestions(doc, bank, qs, flagged).catch(() => [] as string[]);
   if (changed.length) await reviewQuestions(doc, qs.filter((q) => changed.includes(q.id)), bank.material).catch(() => undefined);

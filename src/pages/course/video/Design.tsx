@@ -333,7 +333,7 @@ export function CaseSimModal({ open, onClose, doc, v, style }: { open: boolean; 
         <label className="fld"><span>Put it after scene</span><select className="select" value={after} onChange={(e) => setAfter(Number(e.target.value))}>{v.slides.map((s) => <option key={s.n} value={s.n}>{s.n}. {s.title}</option>)}</select></label>
         <label className="fld"><span>What should the example show? (optional)</span><textarea className="textarea" rows={2} value={focus} onChange={(e) => setFocus(e.target.value)} placeholder="e.g. how credit sales make a profitable month run out of cash" /></label>
         <CasePicker doc={doc} v={v} value={caseId} onChange={setCaseId} focus={focus} />
-        <p className="muted" style={{ fontSize: 12 }}>Every number is checked against your files; any number that cannot be found there is marked in the plan check. Planning it takes about 30 seconds; the voice for each part is recorded when you make the video.{has ? ' This video already has a worked example; this adds a second one.' : ''}</p>
+        <p className="muted" style={{ fontSize: 12 }}>Every number is checked against your references (files and ticked web pages); any number that cannot be found there is marked in the plan check. Planning it takes about 30 seconds; the voice for each part is recorded when you make the video.{has ? ' This video already has a worked example; this adds a second one.' : ''}</p>
       </div>
     </Modal>
   );

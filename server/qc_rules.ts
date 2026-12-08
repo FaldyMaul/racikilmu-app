@@ -3,7 +3,7 @@
  * sizes of the picture files, the other local courses and the year. `server/qc.ts` adds the older checks and the report.
  */
 import type { Check, CourseDoc } from '../shared/course.ts';
-import { chartProblems, gramList, gramSet, imageProblems, markingLeaks, wrongLanguage, inventedLabels, longestSharedRun, selfCitations, leftoverSymbols, otherModuleHits, quizStudentText, regulationRefs, sharedShare, staleStats, titleFits, visibleText } from '../shared/qc.ts';
+import { chartProblems, gramList, gramSet, imageProblems, markingLeaks, wrongLanguage, inventedLabels, storyOpeners, unbackedCompanies, longestSharedRun, selfCitations, leftoverSymbols, otherModuleHits, quizStudentText, regulationRefs, sharedShare, staleStats, titleFits, visibleText } from '../shared/qc.ts';
 import { studentPart } from '../shared/style.ts';
 import { quizPageMd, renderMarkdown } from './render.ts';
 
@@ -26,6 +26,8 @@ export interface QcCtx {
   lang?: 'id' | 'en';
   /** the final parts with their marking guides: a page that gives one away is a "Fix this" row (the export stops on it too) */
   grading?: Parameters<typeof markingLeaks>[1];
+  /** every admitted reference text (files and ticked web pages): a company name none of them gives is made up or unsupported */
+  refText?: string;
 }
 
 const TEXT_TYPES = new Set(['week_overview', 'reading_material', 'glossary', 'guided_activity', 'interactive_poll', 'discussion_forum', 'embedded_interactive_app']);
@@ -33,7 +35,7 @@ const NAME: Record<string, string> = {
   course_language: 'Written in the course language',
   marking_leak: 'The marking guide stays with the lecturer',
   rendered_clean: 'No code or symbols on the page', images_load: 'Every picture is there', title_match: 'Title fits the content', other_module: 'Nothing from another module',
-  source_module: 'Sources belong to this module', self_citation: 'The course plan is not cited to students', regulation_year: 'Laws and data are current', chart_sanity: 'Charts are drawn right', no_screenshots: 'Pictures explain something', invented_label: 'Made-up examples read naturally',
+  source_module: 'Sources belong to this module', self_citation: 'The course plan is not cited to students', regulation_year: 'Laws and data are current', chart_sanity: 'Charts are drawn right', no_screenshots: 'Pictures explain something', invented_label: 'Made-up examples read naturally', story_opener: 'Stories start plainly', stand_in: 'Made-up businesses are stand-ins',
 };
 const row = (week: number | null, itemKey: string, label: string, check: string, level: 'fix' | 'check', detail: string, place?: string): QcRow => ({ week, itemKey, label, check, name: NAME[check], level, detail, place });
 const short = (t: string) => (t.length > 48 ? `${t.slice(0, 46)}…` : t);
@@ -46,7 +48,7 @@ function otherSets(ctx: QcCtx) {
 }
 /** A stretch this long copied word for word from another course is not a shared phrase. */
 const COPIED_WORDS = 20;
-const INVENTED_TIP = 'Write it as a situation to imagine (“Bayangkan …”) or name the real source; the app keeps the fact that it is made up as hidden data.';
+const INVENTED_TIP = 'Name the real source, or tell it as a short everyday story without a label (no “fiktif”, no “Bayangkan …”); the app keeps the fact that it is made up as hidden data.';
 
 /** The module number most of the admitted file names agree on (undefined when none names one). */
 export function ownModuleOf(doc: Pick<CourseDoc, 'sources'>): number | undefined {
@@ -67,6 +69,10 @@ function pageRows(md: string, at: (check: string, level: 'fix' | 'check', detail
   const wrong = ctx.lang ? wrongLanguage(md, ctx.lang) : undefined; if (wrong) at('course_language', 'fix', wrong);
   const leaks = ctx.grading ? markingLeaks(md, ctx.grading) : []; if (leaks.length) at('marking_leak', 'fix', `Gives away ${leaks.join(', ')}`);
   const inv = inventedLabels(md); if (inv.length) at('invented_label', 'fix', `Says “${[...new Set(inv)].join('”, “')}” in text students read. ${INVENTED_TIP}`);
+  // Module 6 lesson (2026-12-07): the writer retells these first (styleLeftovers, autoRefine); what is left is listed here
+  const open = storyOpeners(md); if (open.length) at('story_opener', 'check', `Opens a story with “${open[0]} …” ${open.length > 1 ? `${open.length} times` : 'once'}. Tell it plainly: a person, a small business, what happened.`);
+  const made = ctx.refText === undefined ? [] : unbackedCompanies(md, ctx.refText);
+  if (made.length) at('stand_in', 'check', `${made.slice(0, 3).join(', ')} read${made.length > 1 ? '' : 's'} like a registered company that none of your references names. If it is made up, introduce it once as “sebut saja …” (never “PT … Tbk”); if it is real, add the reference or keep only what your references say.`);
   // a title that is part of this course's own plan document is the course naming itself (self_citation), not another module
   const mine = (h: string) => (ctx.plan ?? []).some((p) => p.toLowerCase().includes(h.toLowerCase()));
   const hits = otherModuleHits(md, own, ctx.others).filter((h) => (ctx.ownModule !== undefined || !/^modul/i.test(h)) && !mine(h));

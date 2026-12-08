@@ -11,14 +11,16 @@
  * Every part has a student brief (markdown) and a lecturer-only guide (never in the student package), a rubric and
  * checks. The lecturer's format and notes steer it; real cases from the references are offered for case studies.
  */
-import type { CourseDoc, FinalBranch, FinalKind } from '../shared/course.ts';
+import type { CourseDoc, FinalBranch, FinalKind, ItemType } from '../shared/course.ts';
 import { minutesAllowed, needsGrading, renderGuide, specHash } from '../shared/marking.ts';
 import { testMarking, writeGrading } from './marking.ts';
 import { QUIZ_DEFAULTS } from '../shared/course.ts';
 import { balanceKeys, cleanSettings, finalChecks, isQuizFormat, quizChecks, quizContext } from '../shared/quiz.ts';
 import { llmJson } from './fal.ts';
-import { courseText, curriculumText, cut, syncFinalWeek, system, termsFor } from './pipeline.ts';
+import { courseText, curriculumText, cut, refTextOf, syncFinalWeek, system, termsFor } from './pipeline.ts';
+import { retellMadeUp } from './retell.ts';
 import { textStyle } from '../shared/style.ts';
+import { unlabelHeadings } from '../shared/qc.ts';
 import { casePassages } from './cases.ts';
 import { autoRefine, courseMaterial, reviewQuestions, weekRefs, writeQuestions } from './quiz.ts';
 
@@ -101,7 +103,7 @@ ${written ? 'NOTES FOR THE LECTURER' : 'LECTURER GUIDE'} ("guide", Markdown, nev
 ${shape.guide}
 ${quiz ? 'No rubric: the quiz is auto-marked ("rubric": []).' : `RUBRIC ("rubric"): ${shape.rubric}; weights add up to 100; each has 4 levels "Excellent: …", "Good: …", "Adequate: …", "Needs work: …" describing what the work shows at that level.`}
 "competencies": the competency area ids this part really assesses (${comps.map((c) => `${c.id} ${c.title}`).join('; ')}). "outcomes": 2-3 measurable outcomes in the student language, each starting with a verb.
-Never invent statistics, citations or company facts.${real.length ? ` If one of the REAL CASE PASSAGES below fits, base the case on it: use only its facts and cite the document and page in the case. Otherwise write a realistic situation, introduced naturally (never labelled "fictional").` : ' Write any case as a realistic situation, introduced naturally (never labelled "fictional").'}
+Never invent statistics, citations or company facts.${real.length ? ` If one of the REAL CASE PASSAGES below fits, base the case on it: use only its facts and cite the document and page in the case. Otherwise write a realistic situation, told plainly as a short everyday story (never labelled "fictional", never opened with "Imagine…", no real company names).` : ' Write any case as a realistic situation, told plainly as a short everyday story (never labelled "fictional", never opened with "Imagine…", no real company names).'}
 Return JSON: {"markdown": "...", "guide": "...", ${written ? '"timeAllowed": 60, ' : ''}"rubric": [{"criterion": "...", "weight": 25, "levels": ["Excellent: …", "Good: …", "Adequate: …", "Needs work: …"]}], "competencies": ["C1"], "outcomes": ["..."]}
 
 WEEKS:
@@ -111,7 +113,10 @@ SOURCES: curriculum document (assessment parts):
 ${cut(curriculumText(doc, 200_000).split(/asesmen|assessment|capstone|ujian/i).slice(1).join(' … ').slice(0, 12_000) || curriculumText(doc, 12_000), 12_000)}`,
     maxTokens: 10_000, temperature: 0.4,
   }, (v) => (typeof v?.markdown !== 'string' || typeof v?.guide !== 'string' || (!quiz && !Array.isArray(v?.rubric)) ? 'markdown, guide and rubric are required' : null));
-  b.markdown = j.markdown; b.guide = j.guide;
+  // a label left in a heading, a table head or on a line of its own goes (Module 6 lesson 2026-12-07); no other word changes
+  b.markdown = unlabelHeadings(j.markdown); b.guide = j.guide;
+  // a sentence still worded as made up is retold once (one text call, only when one is left; guarded, see server/retell.ts)
+  b.markdown = (await retellMadeUp(doc, b.markdown, { type: b.kind as ItemType, refText: refTextOf(doc) })).markdown;
   b.guideNotes = written ? j.guide : undefined;
   b.timeAllowed = written ? ((Number(j.timeAllowed) >= 10 && Number(j.timeAllowed) <= 300 ? Math.round(Number(j.timeAllowed)) : undefined) ?? minutesAllowed(j.markdown)) : undefined;
   b.grading = undefined; b.markingTest = undefined;

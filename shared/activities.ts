@@ -71,7 +71,7 @@ No definitions of terms (the reading and the glossary have them). Do not repeat 
 /** The discussion forum format (brief 06 §3.3): think first, then reply. */
 export const forumFormat = (lang: ActLang) => { const h = ACT_HEADS[lang]; return `A discussion prompt. Use exactly this structure:
 - "# " title
-- "## ${h.case}": at most 120 words (a real case from the sources with its source named, or "Bayangkan …"); data in one small table if needed. Never a fact about the student's own organisation that they would not want to share.
+- "## ${h.case}": at most 120 words (a real case from the sources with its source named, or a short everyday story told plainly, not opened with "Bayangkan …"); data in one small table if needed. Never a fact about the student's own organisation that they would not want to share.
 - "## ${h.question}": ONE main question, designed so answers differ: each student uses their own business idea, or picks one of 3 roles or options.
 - "## ${h.write}": 80 to 150 words; the structure (position, reason, evidence from the material); then **${h.example}:** a 2 to 3 sentence example answer on another case.
 - "## ${h.reply}": the student must reply to at least 1 classmate, 40 to 80 words: agree or disagree with one reason, or ask one question; give 3 sentence starters.
@@ -93,7 +93,7 @@ export const appFormat = (lang: ActLang) => { const h = ACT_HEADS[lang]; return 
 /** The poll as JSON (brief 06 §3.2): the markdown is rendered from it, so what is shown after voting stays apart. */
 export const pollFormat = (lang: ActLang, o: { position?: 'before' | 'after'; check?: boolean; followsForum?: boolean }) => `Return ONLY JSON for ONE poll, in ${lang === 'id' ? 'Bahasa Indonesia' : 'English'}:
 {"kind": "${o.check ? 'check' : 'opinion'}",
- "scenario": "at most 80 words; a real case from the sources with its source named, or \\"Bayangkan …\\"; never a question about the student's own organisation",
+ "scenario": "at most 80 words; a real case from the sources with its source named, or a short everyday story told plainly (not opened with \\"Bayangkan …\\"); never a question about the student's own organisation",
  "question": "one line, at most 30 words, separate from the scenario",
  "options": [{"text": "at most 15 words", "reveal": "2 or 3 sentences shown after voting: what this choice means, its strength and its risk", "best": false}],
  "reasonPrompt": "a short instruction: choose one and write a short reason (1 or 2 sentences)",

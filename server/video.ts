@@ -148,7 +148,7 @@ const LAYOUT_GUIDE = `"layout" is one of: ${LAYOUT_GROUPS.filter((g) => g.id !==
 "chart" (chart, statgrid): {"type": "bar" | "line" | "donut", "unit": "%" or "Rp" or "jars" etc., "series": [{"label": "...", "value": 12.5, "note": "optional"}], "source": "where the numbers come from"}.
 "diagram" (diagram): {"nodes": [3-6 {"id": "a", "label": "max 4 words", "icon": one of the icons, "note": "optional, max 6 words"}], "edges": [{"from": "a", "to": "b", "label": "max 3 words: what passes along"}]} — drawn as boxes joined by labelled SVG arrows; give 2-7 edges.
 "frameworkId" (framework): the id of one framework from the list below; the slide redraws it exactly.
-NUMBERS: facts and statistics (about real companies, markets, laws or data) use only numbers that appear in the SOURCES; never invent statistics. A practice situation introduced with "Imagine…" may use simple round numbers of its own, different from the reading's example, and they are said as part of the imagined situation, never as facts. If the sources have no numbers for a chart of real data, choose a non-data layout.`;
+NUMBERS: facts and statistics (about real companies, markets, laws or data) use only numbers that appear in the SOURCES; never invent statistics. A practice situation (a short everyday story, not opened with "Imagine…") may use simple round numbers of its own, different from the reading's example; they belong to the story and are never said as facts about the real world. If the sources have no numbers for a chart of real data, choose a non-data layout.`;
 const CASE_GUIDE = `Each beat: "layout" (evidence | trap | race | world3d | formula | table), "title" (max 8 words), "narration" (25-50 spoken words), "bullets" (0-1 short line shown under the visual), plus:
 evidence: "chart": {"unit": "...", "series": [2-4 {"label","value","note"}], "source": "..."} = the headline result of the case;
 trap: "trap": {"myth": "the tempting wrong idea, one sentence", "reality": "what the numbers show, one sentence"};
@@ -184,7 +184,7 @@ export async function makeStoryboard(doc: CourseDoc, v: VideoDoc, ctl: JobCtl) {
     system: `${system(doc, 'the video producer (Sinema)', 'en')}
 ${SPEECH_EN}`,
     prompt: `Write the storyboard for a short lecture video: "${f.item.title}" (week ${v.week}, "${f.week.title}").
-${partB ? 'This is part B (job: worked case): apply the ideas to ONE worked case that is different from the small example in the reading. Spend 3 or 4 slides walking through the case step by step with numbers; prefer a real case from the sources and say where it comes from; if the sources have none, introduce a practice situation with "Imagine…" (never call it fictional).' : `This is part A (job: ${f.item.job === 'demonstration' ? 'demonstration, show how the method is done' : 'visual explainer, draw the hardest core concept as a picture that moves'}): show the idea in action, with one short example. It is not a summary of the reading.`}
+${partB ? 'This is part B (job: worked case): apply the ideas to ONE worked case that is different from the small example in the reading. Spend 3 or 4 slides walking through the case step by step with numbers; prefer a real case from the sources and say where it comes from; if the sources have none, tell a practice situation as a short everyday story (a person, a small business, what happened), not opened with "Imagine…" and never called fictional.' : `This is part A (job: ${f.item.job === 'demonstration' ? 'demonstration, show how the method is done' : 'visual explainer, draw the hardest core concept as a picture that moves'}): show the idea in action, with one short example. It is not a summary of the reading.`}
 What it must cover: ${f.item.description}
 Outcomes: ${f.item.outcomes.join(' / ')}
 
@@ -441,8 +441,8 @@ export function screenNumbers(s: Slide): string[] {
 /**
  * A worked example (Module 10/11 case simulation): 4-6 full-screen beats without the presenter, inserted into the video.
  * A REAL case comes first: the app looks for one in the lecturer's own references (server/cases.ts; every fact is
- * checked word for word). Without one, the example is a practice situation introduced with "Imagine…" (never labelled
- * "fictional"). Every number must come from the case's checked facts or the week's sources; formula arithmetic is checked.
+ * checked word for word), in the lecturer's files or in web pages the lecturer ticked (webcases.ts). Without one, the example is a
+ * practice situation told as a short everyday story (never opened with "Imagine…", never labelled "fictional"). Every number must come from the case's checked facts or the week's sources; formula arithmetic is checked.
  */
 const LOOK_HINT: Record<CaseLook, string> = {
   scene: '',
@@ -508,7 +508,7 @@ CHECKED FACTS (use only these numbers; "where" = the page to show):
 ${real.facts.map((x) => `- ${x.text} (where: ${x.where}; the reference says: "${x.quote}")`).join('\n')}
 PASSAGE: ${(real.excerpt ?? '').slice(0, 2500)}
 Name the source naturally once in the first beat's narration as ${spoken} (for example "as ${spoken} describes"); never read out a file name or a number code. Do not add facts that are not above.`
-    : `There is no real case in the lecturer's references for this. Build a short practice situation from the reading below: introduce it with "Imagine…" in the first narration (for example "Imagine you run a small bakery…"), give the people and the business everyday Indonesian names, and use only numbers from the reading. Never call it fictional, made-up or hypothetical. In "ledger" rows put "where": "this week's reading".`;
+    : `There is no real case in the lecturer's references for this. Build a short practice situation from the reading below, told as an everyday story (for example "Rina runs a small bakery in Bandung. This month…"); do not open with "Imagine…"; give the people and the business everyday Indonesian names, and use only numbers from the reading. Never call it fictional, made-up or hypothetical. In "ledger" rows put "where": "this week's reading".`;
   const scene = look === 'scene';
   const j = await llmJson<{ caseTitle: string; beats: any[] }>(doc, {
     system: `${system(doc, 'the worked-example director (Sinema)', 'en')}

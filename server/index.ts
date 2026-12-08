@@ -27,6 +27,8 @@ import { cloneVoice } from './fal.ts';
 import { extractFrameworks, importPacks } from './frameworks.ts';
 import { makeCaseSim } from './video.ts';
 import { findRealCases } from './cases.ts';
+import { admitWebPages, findWebCases } from './webcases.ts';
+import { webStatus } from './websearch.ts';
 import { QUIZ_DEFAULTS, type Question } from '../shared/course.ts';
 import { balanceKeys, bestLetter, cleanSettings, flagsOf, matchRef, placeKey, quizChecksFor, quizContext } from '../shared/quiz.ts';
 import { courseMaterial, refineQuestions, reviewQuestions, rewriteQuestion, weekMaterial, weekRefs, writeQuestions } from './quiz.ts';
@@ -843,11 +845,56 @@ on('POST', '/api/courses/:id/videos/:vid/casesim', async (p, req) => {
  */
 on('POST', '/api/courses/:id/videos/:vid/find-cases', async (p, req) => {
   const doc = course(p.id); const v = video(doc, p.vid); const b = await body(req);
-  if (!doc.sources.some(citeable)) throw bad('Add your references first: the real cases are looked for in your own files.');
+  if (!doc.sources.some(citeable)) throw bad('Add your references first (your files, or web pages you tick after a web search): the real cases are looked for in them.');
   busy(doc, `video-${v.id}`);
   const focus = typeof b.focus === 'string' ? b.focus.slice(0, 300) : '';
   runJob(doc, { kind: `video-${v.id}`, label: `Video ${v.id.slice(1)}: looking for real cases in your references`, steps: ['Read your references and check every quote'] }, async () => {
     v.cases = await findRealCases(doc, v, focus);
+  });
+  return doc;
+});
+/** Which web search service is on and how many searches were made this month (shown next to the search buttons). */
+on('GET', '/api/websearch', async () => webStatus());
+/**
+ * Search the web for real cases (2026-12-07): for a video's worked example (video: "V1A") or a week (week: 2).
+ * Up to 4 searches; the pages are only listed for the lecturer. Nothing is used until the lecturer ticks it.
+ */
+on('POST', '/api/courses/:id/web-cases', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  const st = webStatus(); if (!st.ready) throw bad(st.why ?? 'Web search is off.');
+  const v = typeof b.video === 'string' && b.video ? video(doc, b.video) : undefined;
+  const wk = v ? v.week : Number(b.week);
+  const w = doc.outline?.weeks.find((x) => x.week === wk); if (!v && !w) throw bad('Unknown week.');
+  const focus = typeof b.focus === 'string' ? b.focus.slice(0, 200).trim() : '';
+  const topic = [v ? v.title : w!.title, focus].filter(Boolean).join(' ');
+  const key = v ? `video:${v.id}` : `week:${wk}`;
+  // what the video or week teaches helps the AI name fitting published cases (names are search words only)
+  const item = v ? doc.outline?.weeks.flatMap((x) => x.items).find((i) => i.key === v.itemKey) : undefined;
+  const about = (item ? [item.description, ...(item.outcomes ?? [])] : (w?.items ?? []).flatMap((i) => i.outcomes ?? [])).filter(Boolean).slice(0, 6).join(' / ').slice(0, 600);
+  const named = (v?.cases?.suggestions ?? []).map((x) => ({ org: x.name, event: x.why, query: x.name }));
+  busy(doc, 'web');
+  runJob(doc, { kind: 'web', label: `Searching the web for real cases (${v ? `video ${v.id.slice(1)}` : `week ${wk}`})`, steps: ['Name published cases to look for, search the web and read the pages'] }, async () => {
+    await findWebCases(doc, key, topic, named, { about });
+  });
+  return doc;
+});
+/**
+ * The pages the lecturer ticked become references (text, link, date). For a video, the real-case finder then
+ * reads them like any file and checks every quote and number word for word.
+ */
+on('POST', '/api/courses/:id/web-sources', async (p, req) => {
+  const doc = course(p.id); const b = await body(req);
+  const key = String(b.key ?? ''); const ids: string[] = Array.isArray(b.ids) ? b.ids.map(String).slice(0, 10) : [];
+  if (!doc.webFinds?.[key]) throw bad('Search the web first.');
+  if (!ids.length) throw bad('Tick at least one page.');
+  const v = key.startsWith('video:') ? video(doc, key.slice(6)) : undefined;
+  busy(doc, 'web'); if (v) busy(doc, `video-${v.id}`);
+  const focus = typeof b.focus === 'string' ? b.focus.slice(0, 300) : '';
+  runJob(doc, { kind: v ? `video-${v.id}` : 'web', label: v ? `Video ${v.id.slice(1)}: looking for real cases in your references and ticked web pages` : 'Adding the ticked web pages to your references',
+    steps: v ? ['Save the ticked pages as references', 'Read them and check every quote'] : ['Save the ticked pages as references'] }, async (ctl) => {
+    const r = await admitWebPages(doc, key, ids);
+    if (!r.added.length && r.skipped.length) throw new Error(`These pages have too little readable text to check: ${r.skipped.join('; ')}.`);
+    if (v) { ctl.step(1); v.cases = await findRealCases(doc, v, focus); }
   });
   return doc;
 });

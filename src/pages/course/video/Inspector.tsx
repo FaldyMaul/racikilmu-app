@@ -71,7 +71,7 @@ export function SlidePanel({ doc, v, s, style, onAsk, onMoved, onRegister, flag 
       {s.block === 'case' && (
         <Section title="Worked example" hint="Full screen, no presenter. The look applies to all scenes of this worked example.">
           {s.caseSource?.kind === 'real' ? <p className="case-src"><b>Real case</b> from your reference “{s.caseSource.source}”, {s.caseSource.where}. Every number was checked against the file.</p>
-            : s.caseSource?.kind === 'scenario' ? <p className="case-src"><b>Practice situation</b> (“Imagine…”): your files had no real case for it.</p> : null}
+            : s.caseSource?.kind === 'scenario' ? <p className="case-src"><b>Practice situation</b>, told as an everyday story: neither your files nor the web pages you ticked had a real case for it. Students do not see this note.</p> : null}
           <CaseLookPicker value={s.caseLook ?? 'motion'} onPick={(caseLook) => patch({ caseLook })} compact />
           {s.scene && <p className="muted" style={{ fontSize: 12 }}>The living scene ({s.scene.props.length} things, {s.scene.actions.length} movements) was planned with the example. Edit the words here; to redraw the scene, remove the worked example and add it again.</p>}
           <button className="link-btn danger-link" onClick={async () => { await act(doc.id, 'DELETE', `/videos/${v.id}/casesim/${s.n}`, undefined, 'Worked example removed'); onMoved(Math.max(1, s.n - 1)); }}>Remove the whole worked example</button>

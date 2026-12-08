@@ -112,3 +112,19 @@ test('a week overview built from the app’s fixed phrases is not compared word 
   const doc = mk(ov); (doc.outline!.weeks[0].items[0] as any).type = 'week_overview'; (doc.outline!.weeks[0].items[0] as any).title = 'Week 1 overview: Cash';
   assert.ok(!newRows(doc, ctx({ others: [{ title: 'Other Course', moduleNo: 7, texts: [ov] }] })).some((r) => r.check === 'other_module'));
 });
+
+/* ---- made-up examples (Module 6 training copy lesson, 2026-12-07) ---- */
+test('a company name no reference gives is a stand_in row; one the references name, or one introduced as "sebut saja", is not', () => {
+  const page = (s: string) => mk(`${READING}\n${s}\n`);
+  const refs = 'laporan tahunan pt garuda indonesia (persero) tbk 2020';
+  const r = newRows(page('PT Kopi Nusantara menjual kopi kemasan ke kantor di Jakarta.'), ctx({ refText: refs })).find((x) => x.check === 'stand_in');
+  assert.equal(r?.level, 'check'); assert.match(r!.detail, /PT Kopi Nusantara/); assert.match(r!.detail, /sebut saja/);
+  assert.ok(!ids(page('PT Garuda Indonesia mencatat ekuitas negatif.'), ctx({ refText: refs })).includes('stand_in'));
+  assert.ok(!ids(page('Sebuah kedai kopi, sebut saja PT Kopi Nusantara, menjual kopi kemasan.'), ctx({ refText: refs })).includes('stand_in'));
+  assert.ok(!ids(page('PT Kopi Nusantara menjual kopi kemasan.')).includes('stand_in'), 'without the references the check does not run');
+});
+test('a story opened with "Bayangkan" is a story_opener row to look at', () => {
+  const r = newRows(mk(`${READING}\nBayangkan Anda membuka kedai kopi di Malang.\n`), ctx()).find((x) => x.check === 'story_opener');
+  assert.equal(r?.level, 'check');
+  assert.ok(!ids(mk(`${READING}\nMisalkan harga naik 10%, maka margin turun.\n`)).includes('story_opener'));
+});

@@ -1,10 +1,11 @@
 /**
  * Which case a worked example tells (round 8): a real case found in the lecturer's own references (every fact checked
- * word for word, with its page), or a practice situation that starts with "Imagine…". When the files hold no real case,
- * the AI's suggestions say which published case to add to the references.
+ * word for word, with its page), then a real case from web pages the lecturer ticks (2026-12-07), and only then a
+ * practice situation told as a short everyday story (never labelled made-up, never opened with "Imagine…").
  */
 import { BookOpen, Lightbulb, Loader2, Search } from 'lucide-react';
-import type { CourseDoc, VideoDoc } from '../../../../shared/course.ts';
+import { citeable, type CourseDoc, type VideoDoc } from '../../../../shared/course.ts';
+import { WebCases } from '../../../components/web/WebCases';
 import { isBusy, runningJobs, useApp } from '../../../store/app';
 
 /** caseId: undefined = the best real case the AI finds; 'scenario' = a practice situation; else a found case's id. */
@@ -28,19 +29,20 @@ export function CasePicker({ doc, v, value, onChange, focus }: { doc: CourseDoc;
         </button>
       ))}
       <button role="radio" aria-checked={value === 'scenario'} className="cp-opt" data-on={value === 'scenario' || undefined} onClick={() => onChange('scenario')}>
-        <Lightbulb aria-hidden="true" /><span><b>A practice situation</b><em>Starts with “Imagine you run…”, with numbers from this week’s reading. Use it when your files have no real case.</em></span>
+        <Lightbulb aria-hidden="true" /><span><b>A practice situation</b><em>A short everyday story (a person, a small business, what happened) with numbers from this week’s reading. Use it when neither your files nor the web have a real case.</em></span>
       </button>
       <div className="cp-foot">
         <button className="btn btn--sm" disabled={busy} onClick={look}>{job ? <><Loader2 className="spin" />Looking in your references…</> : <><Search />{v.cases ? 'Look again' : 'See the real cases now'}</>}</button>
-        <span className="muted">One AI text call. {v.cases ? `Last search: ${v.cases.searched} passages of your files.` : 'Optional: otherwise the AI looks when it plans the example.'}</span>
+        <span className="muted">One AI text call. {v.cases ? `Last search: ${v.cases.searched} passages of your references (files and ticked web pages).` : 'Optional: otherwise the AI looks when it plans the example.'}</span>
       </div>
       {v.cases && !found.length && (
         <div className="cp-none">
-          <b>No real case was found in your files for this video.</b> The worked example will be a practice situation.
-          {v.cases.suggestions.length > 0 && <> To use a real case, add an article or chapter about one of these to your references (as a file) and look again. These names come from the AI’s general knowledge, not from your files: check them before you rely on them.
+          <b>No real case was found in your files for this video.</b> Search the web below, or the worked example will be a practice situation.
+          {v.cases.suggestions.length > 0 && <> The web search also looks up these published cases the AI knows of (names only, from its general knowledge: check them before you rely on them).
             <ul>{v.cases.suggestions.map((s) => <li key={s.name}><b>{s.name}</b> — {s.where}{s.why ? `. ${s.why}` : ''}</li>)}</ul></>}
         </div>
       )}
+      {((v.cases && !found.length) || !doc.sources.some(citeable)) && <WebCases doc={doc} where={{ video: v.id }} focus={focus} title="Not in your files? Real cases on the web" />}
     </div>
   );
 }

@@ -223,3 +223,38 @@ test('a glossary entry "**term**: meaning" is the glossary format, not a bold la
   assert.equal(lc('glossary', gloss).level, 'ok');
   assert.equal(lc('reading_material', '- **Langkah satu**: hitung kas.\n- **Langkah dua**: hitung laba.\n').level, 'check');
 });
+
+/* ---- made-up examples go back to the editor (Module 6 training copy lesson, 2026-12-07) ---- */
+test('a labelled example, a story opener and an unbacked company name go back to the editor, with how to retell them', async () => {
+  const { styleLeftovers } = await import('./style.ts');
+  const md = '# Arus Kas\n\nContoh fiktif ini menunjukkan arus kas sebuah kedai kopi kecil di Bandung.\n\nBayangkan Anda membuka kedai kopi di Malang dengan modal Rp50 juta.\n\nPT Kopi Nusantara menjual kopi kemasan ke kantor di Jakarta.\n\n## Catatan untuk dosen\n\nKasus ini fiktif.\n';
+  const left = styleLeftovers(md, { lang: 'id', terms: [], type: 'reading_material', refText: '' });
+  const by = (c: string) => left.find((x) => x.check === c);
+  assert.match(by('invented_label')!.sentence, /^Contoh fiktif ini/);
+  assert.match(by('invented_label')!.why, /sebut saja/);
+  assert.match(by('story_opener')!.sentence, /^Bayangkan Anda membuka/);
+  assert.match(by('stand_in')!.sentence, /^PT Kopi Nusantara menjual/);
+  assert.ok(!left.some((x) => /Kasus ini fiktif/.test(x.sentence)), 'the lecturer notes may say it is made up');
+  // without the references the company check does not run; a clean text costs no extra call
+  assert.ok(!styleLeftovers(md, { lang: 'id', terms: [], type: 'reading_material' }).some((x) => x.check === 'stand_in'));
+  assert.deepEqual(styleLeftovers('# Arus Kas\n\nSebuah kedai kopi, sebut saja Kopi Senja, menjual 200 gelas sehari.\n', { lang: 'id', terms: [], type: 'reading_material', refText: '' }), []);
+});
+
+test('a retold made-up sentence is kept only when it keeps the numbers and the Markdown and drops the label', async () => {
+  const { retellProblem } = await import('./style.ts');
+  const before = '**Contoh fiktif.** PT Kopi Senja mencatat penjualan Rp50.000.000 secara kredit.';
+  assert.equal(retellProblem(before, '**Contoh.** Sebuah kedai kopi, sebut saja Kopi Senja, mencatat penjualan Rp50.000.000 secara kredit.', 'id'), null);
+  assert.match(retellProblem(before, '**Contoh.** Sebuah kedai kopi, sebut saja Kopi Senja, mencatat penjualan Rp5.000.000 secara kredit.', 'id')!, /number/);
+  assert.match(retellProblem(before, '**Contoh fiktif.** Kopi Senja mencatat penjualan Rp50.000.000 secara kredit.', 'id')!, /label/);
+  assert.match(retellProblem(before, 'Contoh. Kopi Senja mencatat penjualan Rp50.000.000 secara kredit.', 'id')!, /Markdown/);
+  assert.match(retellProblem(before, '**Contoh.** Sebuah kedai, sebut saja begitu, mencatat penjualan Rp50.000.000.', 'id')!, /name/);
+  assert.match(retellProblem('Bayangkan Anda punya kedai.', 'Bayangkan kamu punya kedai.', 'id')!, /opener|address/);
+  assert.match(retellProblem(before, before, 'id')!, /unchanged/);
+  // live test 2026-12-08: the AI swapped the business's name for the prompt's example and added a sector
+  const nus = 'PT Kopi Nusantara adalah perusahaan fiktif yang menjual kopi kemasan secara daring.';
+  assert.match(retellProblem(nus, 'Sebuah kedai kopi, sebut saja Kopi Senja, menjual kopi kemasan secara daring.', 'id')!, /names/);
+  assert.equal(retellProblem(nus, 'Sebuah perusahaan, sebut saja Kopi Nusantara, menjual kopi kemasan secara daring.', 'id'), null);
+  const inov = 'Anda adalah analis keuangan di sebuah startup fiktif bernama **PT Inovasi Cerah** (contoh fiktif).';
+  assert.match(retellProblem(inov, 'Anda adalah analis keuangan di sebuah startup, sebut saja **Inovasi Cerah**, yang bergerak di bidang SaaS.', 'id')!, /SaaS/);
+  assert.equal(retellProblem(inov, 'Anda adalah analis keuangan di sebuah startup, sebut saja **Inovasi Cerah**.', 'id'), null);
+});

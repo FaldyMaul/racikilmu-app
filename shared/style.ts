@@ -15,6 +15,7 @@
  * write, and the checks only count. The aim is text students can follow, not hiding that it is AI-assisted.
  */
 import type { Check, CourseTerm, ItemType } from './course.ts';
+import { inventedLabels, storyOpeners, unbackedCompanies } from './qc.ts';
 
 /** The language of the text being written (not of the course: narration is English in an Indonesian course). */
 export type TextLang = 'id' | 'en';
@@ -28,7 +29,7 @@ Reader: a first-year student from any major who has never studied this topic. Th
 2. Tone: a lecturer explaining in class: warm, direct, semi-formal. Call the student "Anda" every time, never "kamu", "kalian", "Saudara" or "-mu". No figurative language or idioms, no rhetorical questions in a row, no exclamation marks, no words in capitals for emphasis.
 3. Terms: in a reading, the first time a term appears, write the Indonesian term, the original term once in brackets and italics, then the definition in its own short sentence and one short example, for example: "Arus kas (*cash flow*) adalah uang yang benar-benar masuk dan keluar dalam satu periode. Contohnya, ...". Never pack two definitions into one sentence. Activities, forums, polls and app guides do not define terms again (the reading and the glossary do): they use the term as it is. Always use exactly the same word for a concept (COURSE TERMS below). Keep a term in English only when COURSE TERMS marks it so (for example *startup*); then never translate it. Never invent a stiff word-for-word translation.
 4. In a reading, give each core concept one everyday analogy of 1-2 sentences, introduced as an analogy ("Ibaratnya, ...").
-5. Prefer examples from Indonesia: a real case from the sources first, saying where it comes from; otherwise a situation to imagine ("Bayangkan ..."). Never call an example "fiktif".
+5. Prefer examples from Indonesia: a real case from the sources first (files or web pages the lecturer chose), saying where it comes from; otherwise a short everyday story told plainly (a person, a small business, what happened; not opened with "Bayangkan ...", no real company names, no facts about the real world the sources do not give; an invented business is introduced once as a stand-in name, "sebut saja Kopi Senja", never as "PT … Tbk"). Never call an example "fiktif" or "simulasi".
 6. Citations: author and year in brackets at the end of the sentence. Page numbers only in the reference list.
 7. Plain Markdown: no backticks, no emoji, no LaTeX, no words in capitals, at most one bold phrase per paragraph, no bold label at the start of a list item ("- **Arus kas:** ..."). The one exception is a glossary: each entry starts with its term in bold, then the English term ("- **arus kas** (*cash flow*): ...").
 WRITE LIKE A PERSON (these shapes make text feel machine-made):
@@ -371,11 +372,16 @@ export interface StyleLeft { check: string; sentence: string; why: string }
  * an app guide kept a "tidak hanya … tetapi juga" sentence). Only checks that fail on the item are listed, so an item
  * within the limits costs no extra call. Sentences of list items count too, except for the length (as in the check).
  */
-export function styleLeftovers(md: string, o: { lang: TextLang; terms: CourseTerm[]; type: ItemType }): StyleLeft[] {
+export function styleLeftovers(md: string, o: { lang: TextLang; terms: CourseTerm[]; type: ItemType; refText?: string }): StyleLeft[] {
   const failing = new Set(languageChecks([{ key: 'x', type: o.type, md, label: 'x' }], { lang: o.lang, terms: o.terms }).filter((c) => c.level !== 'ok').map((c) => c.id));
   // a reading sentence with two bold terms packs two definitions (rule 3); the layout fix cannot split a sentence
   const twoBold = o.type === 'reading_material' ? sentencesOf(bodyOf(md)).filter((s) => (s.match(/(?<!\*)\*\*[^*\n]+?\*\*(?!\*)/g) ?? []).length >= 2) : [];
-  if (!failing.size && !twoBold.length) return [];
+  // Module 6 lesson (2026-12-07): made-up examples labelled "fiktif", opened with "Bayangkan …" or named like registered
+  // companies reached students in 33 items; such sentences now go back to the editor here, before anyone reads them
+  const body = bodyOf(md);
+  const madeUp = inventedLabels(body).length > 0 || storyOpeners(body).length > 0;
+  const unbacked = o.refText === undefined ? [] : unbackedCompanies(body, o.refText);
+  if (!failing.size && !twoBold.length && !madeUp && !unbacked.length) return [];
   const id = o.lang === 'id';
   const all = bodyOf(md).split(/\r?\n/).filter((l) => l.trim() && !/^\s*(#|\||!\[)/.test(l))
     .flatMap((l) => l.replace(/^\s*(?:[-*>]|\d+[.)])\s+/, '').split(/(?<=[.!?])\s+/)).map((s) => s.trim()).filter((s) => wordsOf(s) > 2);
@@ -390,9 +396,65 @@ export function styleLeftovers(md: string, o: { lang: TextLang; terms: CourseTer
     if (failing.has('dashes') && dashCount(s)) add('dashes', s, 'a long dash: use a comma, a colon or a new sentence');
     if (failing.has('ai_phrases') && aiPhraseHits(s, o.lang).length) add('ai_phrases', s, `a stock phrase (${aiPhraseHits(s, o.lang).join(', ')}): say the point plainly`);
     if (failing.has('address_form') && addressHits(s).length) add('address_form', s, 'call the student "Anda"');
+    if (inventedLabels(s).length) add('invented_label', s, `calls the example made up (${[...new Set(inventedLabels(s))].join(', ')}): ${STORY_FIX[o.lang]}`);
+    if (storyOpeners(s).length) add('story_opener', s, `opens a story with "${storyOpeners(s)[0]} …": ${STORY_FIX[o.lang]}`);
+  }
+  // the first sentence that names each such company is where it is introduced
+  for (const name of unbacked) {
+    const s = all.find((x) => x.replace(/[*_`]/g, '').includes(name.replace(/ Tbk$/, '')));
+    if (s) add('stand_in', s, `"${name}" reads like a registered company, but none of the references names it: if the business is made up, introduce it once as ${id ? '"sebuah …, sebut saja <nama>, …"' : '"a …, let\'s call it <name>, …"'} (never "PT … Tbk"); if it is a real company, keep only what the references say about it`);
   }
   return out;
 }
+
+/** The checks of `styleLeftovers` that are about made-up examples (what `retellMadeUp` retells). */
+export const MADE_UP_CHECKS = ['invented_label', 'story_opener', 'stand_in'];
+const numbersOf = (s: string) => (s.match(/\d[\d.,]*\d|\d/g) ?? []).map((n) => n.replace(/[.,]$/, '')).sort();
+/** Capitalised words that start no sentence: the names in a sentence ("PT", "Tbk" and the labels aside). */
+function namesIn(s: string): string[] {
+  const plain = s.replace(/[*_`"“”()[\]]/g, '');
+  return [...plain.matchAll(/(^|[.!?:]\s+|\s)([A-Z][\p{L}\d'’&-]*)/gu)]
+    .filter((m) => m[1] !== '' && !/[.!?:]/.test(m[1]) && !['PT', 'CV', 'Tbk'].includes(m[2]) && !inventedLabels(m[2]).length).map((m) => m[2]);
+}
+const wordsIn = (s: string) => new Set(s.replace(/[*_`"“”()[\]]/g, '').split(/[\s,.;:!?]+/));
+/** Capitalised words a retelling may add: how a plain story starts or addresses the reader. */
+const COMMON_CAPS = new Set(['Anda', 'Sebuah', 'Seorang', 'Ada', 'Contoh', 'Example', 'A', 'An', 'The', 'I']);
+/**
+ * Why a retold made-up sentence cannot replace the original (null: it can). The guards of the Module 6 training copy
+ * rewrite (2026-12-07), where unguarded rewrites changed numbers, wrote "sebut saja" without a name, switched to "kamu"
+ * or dropped the bold: the same numbers, the same Markdown marks and list prefix, no label or opener, "sebut saja" (or
+ * "let's call it") once and followed by a name, the same way of addressing the reader, and about the same length.
+ */
+export function retellProblem(before: string, after: string, lang: TextLang): string | null {
+  const a = after.trim(); const b = before.trim();
+  if (!a || a === b) return 'unchanged';
+  if (numbersOf(a).join('|') !== numbersOf(b).join('|')) return 'every number must stay exactly as written';
+  const marks = (s: string) => [(s.match(/\*\*/g) ?? []).length, (s.match(/\|/g) ?? []).length, (s.match(/^\s*(?:[-*>]|\d+[.)]|#{1,6})\s/) ?? [''])[0].trim()].join('/');
+  if (marks(a) !== marks(b)) return 'keep the Markdown (bold marks, table bars, the list or heading start) as it was';
+  if (inventedLabels(a).length) return `still has a label (${inventedLabels(a).join(', ')})`;
+  if (storyOpeners(a).length) return `still has the story opener "${storyOpeners(a)[0]}"`;
+  const intro = lang === 'id' ? /sebut saja/gi : /let['’]?s call (?:it|her|him|them)/gi;
+  const n = (a.match(intro) ?? []).length - (b.match(intro) ?? []).length;
+  if (n > 1) return 'introduce the stand-in name once';
+  if (n === 1 && !new RegExp(`${intro.source}\\s+["“*_]*[A-Z]`).test(a)) return 'a stand-in needs its name right after it ("sebut saja Kopi Senja")';
+  // the names stay and none are added (live test 2026-12-08: "PT Kopi Nusantara" came back as the prompt's "Kopi Senja",
+  // and "yang bergerak di bidang SaaS" was added)
+  const lost = namesIn(b).filter((w) => !wordsIn(a).has(w));
+  if (lost.length) return `keep the names as written (${lost.slice(0, 3).join(', ')})`;
+  const added = namesIn(a).filter((w) => !wordsIn(b).has(w) && !COMMON_CAPS.has(w));
+  if (added.length) return `add no names or facts (${added.slice(0, 3).join(', ')})`;
+  const you = (s: string) => (s.match(lang === 'id' ? /\b(kamu|kalian|-mu)\b/gi : /\bthou\b/gi) ?? []).length;
+  if (you(a) !== you(b)) return 'keep the way the text addresses the reader ("Anda")';
+  const wa = a.split(/\s+/).length, wb = b.split(/\s+/).length;
+  if (wa > wb * 1.8 + 6 || wa < wb * 0.5) return 'keep about the same length';
+  return null;
+}
+
+/** How to retell a labelled made-up example: a plain everyday story whose numbers and names stay. */
+const STORY_FIX: Record<TextLang, string> = {
+  id: 'tell it as a plain everyday story without the label (no "fiktif", no "Bayangkan"); an invented business is introduced once as "sebut saja <nama>"; keep every number and name',
+  en: 'tell it as a plain everyday story without the label (no "fictional", no "Imagine"); an invented business is introduced once as "let\'s call it <name>"; keep every number and name',
+};
 
 /**
  * Bold labels at the start of list items ("- **Option A:** …") lose their asterisks; no word changes (humanizer 19,

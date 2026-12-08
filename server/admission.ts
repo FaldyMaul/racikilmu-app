@@ -132,6 +132,8 @@ export async function scanSources(doc: CourseDoc, onFile?: (name: string) => voi
   }
   // files with the same bytes, above all an answer key that equals its practice file (brief 08, Module 6 lesson)
   for (const w of sameFileWarnings(sources.filter((x) => x.kind === 'file'))) gaps.push({ id: uid(4), severity: w.keyAndPractice ? 'important' : 'check', title: w.title, detail: w.detail, status: 'open' });
+  // web pages the lecturer ticked live in the course folder, not under the roots: keep them (same ids, same text)
+  sources.push(...(doc.sources ?? []).filter((x) => x.web));
   doc.sources = sources;
   doc.gaps = gaps;
   roleGaps(doc);

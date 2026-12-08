@@ -31,7 +31,16 @@ export interface SourceDoc {
   url?: string;              // for links (never fetched)
   roleSet?: boolean;         // the category was chosen by the lecturer (not guessed)
   lecturerOnly?: boolean;    // answer keys and solutions: never cited in student text, never in the student package
+  /** A web page the lecturer ticked after a web search: saved as text with its link and the day it was read. Kept when the files are read again. */
+  web?: WebSourceInfo;
 }
+export interface WebSourceInfo { url: string; site: string; published?: string; retrieved: string; provider: string; query: string }
+/** One page a web search found (not yet a reference: the lecturer ticks it first). */
+export interface WebCandidate { id: string; url: string; title: string; site: string; published?: string; snippet: string; words?: number; query: string; mentions?: string[] }
+/** A published case to look for: named by the AI from general knowledge, used only as search words (facts come only from the pages). */
+export interface CaseIdea { org: string; event?: string; query: string }
+/** A web search for real cases: for a video's worked example (key "video:V1A") or a week (key "week:2"). */
+export interface WebFind { at: string; key: string; topic: string; provider: string; queries: string[]; ideas?: CaseIdea[]; results: WebCandidate[]; admitted: string[]; error?: string }
 
 /** A source the assistant may quote and list in a reading's references. Link lists, notes, figures and lecturer-only files are not. */
 /** What the lecturer can say a file is: a source role, or an answer key (kept for the lecturer, never quoted to students). */
@@ -190,8 +199,9 @@ export interface ContentItem {
   /** The instruction printed next to a forum's reply box (brief 06). */
   replyPrompt?: string;
   /**
-   * Where the examples come from (brief 08; AGENTS.md: provenance is machine metadata): openings of imagined situations
-   * ("Bayangkan …") and how many cited sources or real cases the text names. Never shown to students; stamped by the QC run.
+   * Where the examples come from (brief 08; AGENTS.md: provenance is machine metadata): imagined situations ("Bayangkan …"
+   * openings and stand-in introductions such as "sebut saja Kopi Senja") and how many cited sources or real cases the text
+   * names. Never shown to students; stamped by the QC run.
    */
   examples?: { imagined: string[]; cited: number };
 }
@@ -390,7 +400,7 @@ export interface RealCase { id: string; name: string; sourceId: string; source: 
 /** A well-known published case on the topic that is NOT in the lecturer's files (a name to look up; no numbers). */
 export interface CaseSuggestion { name: string; where: string; why: string }
 export interface CaseFinds { at: string; focus?: string; found: RealCase[]; suggestions: CaseSuggestion[]; searched: number }
-/** real = a case from an admitted reference (cited); scenario = an "imagine…" practice situation built for teaching. */
+/** real = a case from an admitted reference, a file or a ticked web page (cited); scenario = a practice situation told as an everyday story. */
 export interface CaseSource { kind: 'real' | 'scenario'; caseId?: string; sourceId?: string; source?: string; where?: string; quotes?: string[] }
 
 export interface VideoDoc {
@@ -591,6 +601,8 @@ export interface CourseDoc {
   quizDefaults?: QuizSettings;
   sources: SourceDoc[];
   gaps: GapDoc[];
+  /** Web searches for real cases, by key ("video:V1A", "week:2"); results wait for the lecturer to tick them. */
+  webFinds?: Record<string, WebFind>;
   design?: Design;
   outline?: Outline;
   content: Record<string, ContentWeek>;

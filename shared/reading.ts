@@ -350,7 +350,7 @@ export function readingFormat(lang: 'id' | 'en', o: { videos: { title: string; j
   const h = READING_HEADS[lang]; const hasVideo = o.videos.length > 0;
   const n = o.concepts >= 2 ? o.concepts : 3;
   return `A reading of 700 to 1,000 words before the optional part, built around the week's ${n === 3 ? '2 or 3' : n} core concepts. Use exactly this structure; headings are plain words (no emoji, no numbering):
-- After the "# " title, an opening of 60 to 120 words with no heading: a real situation from the sources (say where it comes from) or an imagined one ("Bayangkan …" / "Imagine …"). It makes the reader want to know the answer.
+- After the "# " title, an opening of 60 to 120 words with no heading: a real situation from the sources (say where it comes from) or, when the sources have none, a short everyday story told plainly (a person, a small business, what happened; not opened with "Bayangkan …" / "Imagine …"). It makes the reader want to know the answer.
 - "## ${h.learn}": one line for each core concept (a bullet list), so the reader sees the map of the reading.
 - One "##" section for each core concept (2 or 3 sections, headed with the concept in plain words). Order inside a section: why it matters (context), the idea, one everyday analogy, then ONE small example from the sources with its numbers. At the first use of a term: the term in bold${lang === 'id' ? ', the English term the video says in brackets and italics' : ''}, then its meaning in its own short sentence. Introduce at most one new bold term per paragraph.
 ${hasVideo ? '' : `- "## ${h.example}" before the summary: the full worked case in numbered steps with numbers (this week has no video to show it).\n`}- "## ${h.summary}": 3 to 5 bullet points.

@@ -23,7 +23,7 @@ export const NARRATION_EN = `EASY ENGLISH: the listeners are Indonesian students
 - Sentences: one idea per sentence, 8 to 18 words, active voice, the subject first. Write numbers as digits ("Rp12.5 million", "35%", "0.4"): the app turns them into spoken words for the voice, and the Indonesian subtitle writes them the Indonesian way ("Rp12,5 juta", "35%", "0,4"). Round a number when the exact figure does not matter ("about Rp12 million").
 - Tone: a warm, calm lecturer: "you", "let us look at". Positive, never salesy.
 - Slide titles and bullets follow the same word rule; the real terms stay.
-- Examples: introduce an example as a real case with its source, or with "Imagine …". Never call an example fictional, made-up or hypothetical.
+- Examples: introduce an example as a real case with its source, or tell a short everyday story plainly (a person, a small business, what happened), without "Imagine …"; an invented business is introduced once with a stand-in name ("a coffee shop, let's call it Kopi Senja"). Never call an example fictional, made-up, hypothetical or a simulation.
 Before you answer, find any word a B2 learner may not know that is not a course term, and replace it.`;
 
 /* ============================== sentences and words ============================== */

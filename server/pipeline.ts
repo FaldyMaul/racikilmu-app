@@ -18,6 +18,8 @@ import { LAYOUT_GROUPS, PALETTES, SYSTEMS } from '../shared/themes.ts';
 import { ICONS } from './slides_html.ts';
 import { llm, llmJson } from './fal.ts';
 import { sourceText } from './admission.ts';
+import { inventedLabels, unlabelHeadings, unlabelTitle } from '../shared/qc.ts';
+import { retellMadeUp } from './retell.ts';
 import { clamp, now, sha256, uid, words } from './util.ts';
 import type { JobCtl } from './store.ts';
 
@@ -42,7 +44,7 @@ export function system(doc: CourseDoc, role: string, style?: TextLang) {
     '- Use only the material under SOURCES. Never invent statistics, citations, page numbers, company facts, laws or URLs. If a point is not in the sources, explain it in general terms without a citation.',
     `- ${lang}`, // always, also with the full style rules (QA 2026-12-07: the style block alone did not name the language)
     '- Never put internal codes (item numbers, CPMK or competency ids, labels like W1) in text meant for students.',
-    '- Prefer real cases from the SOURCES and say where they come from. A made-up example is introduced as a situation to imagine ("Bayangkan…" / "Imagine…"); never label it "fiktif", "fictional" or "hypothetical".',
+    '- Prefer real cases from the SOURCES (files and web pages chosen by the lecturer) and say where they come from. When no source has one, tell a practice situation as a short everyday story: a person with an everyday Indonesian name, a small business or organisation, what happened and the numbers (for example "Rina mengelola kedai kopi di Bandung. Bulan ini …"). Do not open it with "Bayangkan…" / "Imagine…" and never label it "fiktif", "fictional", "hypothetical" or "simulasi". It never names a real company or brand, never cites a source and never states a fact about the real world that the sources do not give. An invented business gets a plain name introduced once as a stand-in, so nobody takes it for a registered company ("sebuah kedai kopi, sebut saja Kopi Senja, …"); no "PT … Tbk" names. If the item has lecturer notes, say there that the story is a practice situation.',
     // QA 2026-12-07: "say where it comes from" made writers cite the course plan itself ("Modul 6 - … memberi contoh") 3.9 times per 1,000 words
     `- The curriculum document${plan ? ` (${plan})` : ''} is the lecturer's course plan, not a source for students: in text students read, never name it, its module number or "the module document", and never put it in a reference list. When an example or figure comes from it, name the original source it quotes (a report, book, company or dataset), or tell the example without naming a source.`,
     '- When JSON is requested, reply with JSON only, no commentary.',
@@ -68,6 +70,24 @@ export function addGlossaryTerms(doc: CourseDoc, week: number) {
 
 export const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}\n[…shortened…]` : s);
 
+const REF_TEXT = new Map<string, string>();
+/**
+ * Every admitted reference (files and ticked web pages) as one lower-case text, for the company-name check: a name
+ * written like a registered company that none of them gives is made up or unsupported (`unbackedCompanies`). Kept for
+ * the same set of files, so writing a week reads them once.
+ */
+export function refTextOf(doc: CourseDoc): string {
+  const ready = (doc.sources ?? []).filter((s) => s.status === 'ready');
+  const key = `${doc.id}|${ready.map((s) => `${s.id}:${s.sha256 ?? ''}`).join('|')}`;
+  let t = REF_TEXT.get(key);
+  if (t === undefined) {
+    t = ready.map((s) => sourceText(doc, s.id)).join('\n').toLowerCase();
+    if (REF_TEXT.size > 3) REF_TEXT.delete(REF_TEXT.keys().next().value!);
+    REF_TEXT.set(key, t);
+  }
+  return t;
+}
+
 export function curriculumText(doc: CourseDoc, max = 70_000) {
   return cut(doc.sources.filter((s) => s.role === 'curriculum' && s.status === 'ready').map((s) => `### ${s.title}\n${sourceText(doc, s.id)}`).join('\n\n'), max);
 }
@@ -82,7 +102,10 @@ function sourceList(doc: CourseDoc) {
 }
 
 /** Strip "Video A:" style prefixes; the app shows the video letter itself. */
-const cleanTitle = (t: string) => String(t ?? '').replace(/^\s*(video(\s+(pembelajaran|lecture))?|bagian|part)\s*[A-Z0-9]?\s*[:\u2013\u2014-]\s*/i, '').trim();
+/** The outline's own words about cases (Module 6 lesson 2026-12-07): the writers copy a "fiktif" from a title or description. */
+const NO_LABEL = 'Titles, questions, descriptions and outcomes never call a case made up ("fiktif", "fictional", "hipotetis", "contoh fiktif"): name a practice case by what it is ("Studi kasus: arus kas sebuah kedai kopi").';
+// a title never calls a case made up (Module 6 lesson 2026-12-07: "Membedah Laporan Keuangan Startup Fiktif")
+const cleanTitle = (t: string) => unlabelTitle(String(t ?? '').replace(/^\s*(video(\s+(pembelajaran|lecture))?|bagian|part)\s*[A-Z0-9]?\s*[:\u2013\u2014-]\s*/i, '').trim());
 
 /** Week-8 item titles in the course language. */
 export const finalTitle = (doc: CourseDoc, kind: FinalKind) => (doc.language === 'id-ID'
@@ -279,6 +302,7 @@ Return JSON: {"weeks": [{"week": 1, "phase": "phase name", "title": "week title 
 ${ITEM_JOBS.replace('VIDEOS', String(doc.profile.videosPerWeek))}
 Rules for "items": always reading_material, glossary and interactive_quiz; video_lecture may appear up to ${doc.profile.videosPerWeek} times; every other kind at most once; at least one practice item (embedded_interactive_app, guided_activity, interactive_poll or discussion_forum; the week's app counts); 4 to 8 items. Across the course, vary the mix by what each topic needs: a poll in any week with a real decision or a common misunderstanding, a guided activity only in method weeks whose app does not already practise the method, a forum in only 2-3 weeks, two videos only where a concept and a case both need showing. Not every week may have the same kinds.
 "mixWhy": one or two plain sentences for the lecturer: why this week has this mix.
+${NO_LABEL}
 "competencies": 2 to 4 part ids per week. About a third of the parts should come back in a later week, where students practise or apply them again.
 "app": the id of an existing interactive app that students should use in that week, or "" (empty). Use an app only in the week or two whose topic it practises; most weeks have none.
 A competency part may and often should appear in several weeks (introduced, then practised, then applied to a case); list it in every week that works on it. Apps: ${doc.sources.filter((s) => s.role === 'app' && citeable(s)).map((a) => `${a.id} ${a.title}`).join('; ') || 'none'}.
@@ -391,7 +415,7 @@ ${curriculumText(doc, 50_000)}`,
     const items = sortWeekItems(mapped);
     fitBudget(items, weekBudget(doc, w.week));
     return {
-      week: w.week, phase: w.phase, title: w.title, question: w.question, competencies: w.competencies.filter((c) => subIds.includes(c)), budget: weekBudget(doc, w.week), finalWeek: false, items,
+      week: w.week, phase: w.phase, title: unlabelTitle(w.title ?? ''), question: w.question, competencies: w.competencies.filter((c) => subIds.includes(c)), budget: weekBudget(doc, w.week), finalWeek: false, items,
       mixWhy: [mixWhy, ...notes].filter(Boolean).join(' ').slice(0, 400) || undefined,
       ...(coreConcepts.length ? { coreConcepts, prerequisites: (Array.isArray(j.prerequisites) ? j.prerequisites : []).map((p) => String(p ?? '').trim().slice(0, 200)).filter(Boolean).slice(0, 3) } : {}),
     };
@@ -424,7 +448,7 @@ Every core concept is prepared by the reading and practised by at least one prac
 "coreConcepts": 2 or 3 objects {"name": "the term students read, in ${courseText(doc) === 'id' ? 'Bahasa Indonesia' : 'English'}", "en": "the English term exactly as the English video will say it", "oneLine": "one plain sentence in ${courseText(doc) === 'id' ? 'Bahasa Indonesia' : 'English'}"}.
 "prerequisites": 0 to 3 things a beginner must know before this week, one short sentence each in the student language ([] if none).
 For each item return: type, job (one of the jobs listed for its kind), concepts (the numbers of the core concepts it serves, for example [1, 2]), why (one short sentence: what this item does for students this week), title (student language), minutes, bloom (Remember/Understand/Apply/Analyze/Evaluate/Create), cpmk (one of ${d.cpmk.map((c) => c.id).join(', ')}), mainCompetency (one part id of this week), alsoCompetencies (0-2 part ids), outcomes (2-4 measurable outcomes in the student language, starting with a verb that matches the bloom level), description (3-5 sentences: what this item must cover and which example or case to use), sources (ids from this list that support it: ${readyIds.join(', ')}); a poll also has "position" ("before" or "after"), a forum "followsPoll" (true or false).
-Videos take 30-40 minutes including notes; the quiz 25 minutes; the reading 150-200 minutes; the glossary 15-30; the guided activity 120-240 minutes; poll 15; forum 60-90. Titles never start with "Video A" or "Video B".
+Videos take 30-40 minutes including notes; the quiz 25 minutes; the reading 150-200 minutes; the glossary 15-30; the guided activity 120-240 minutes; poll 15; forum 60-90. Titles never start with "Video A" or "Video B". ${NO_LABEL}
 Return JSON: {"mixWhy": "...", "coreConcepts": [ … ], "prerequisites": [ … ], "items": [ … ]}${lecturerNotes}
 
 SOURCES list:
@@ -532,7 +556,13 @@ export function outlineChecks(doc: CourseDoc): Check[] {
   const w8 = weeks.find((w) => w.finalWeek);
   const w8new = (w8?.items ?? []).filter((i) => !['capstone_project', 'spoken_interview', 'case_study', 'enrichment_assessment'].includes(i.type));
   const keys = (xs: { key: string }[]) => xs.map((x) => x.key);
+  // Module 6 lesson (2026-12-07): "…Startup Fiktif" in the outline reached the item's heading, and the writers copy a
+  // "fiktif" from a description; the outline is where it is cheapest to fix
+  const labelled = items.filter((i) => inventedLabels([i.title, i.description, ...i.outcomes].join(' ')).length);
+  const labelledWeeks = weeks.filter((w) => !w.finalWeek && inventedLabels(`${w.title} ${w.question}`).length);
+  const labelWords = [...new Set([...labelled, ...labelledWeeks].flatMap((x) => inventedLabels('items' in x ? `${x.title} ${x.question}` : [x.title, x.description, ...x.outcomes].join(' '))))];
   return [
+    { id: 'invented_label', name: 'No case is called made up', what: 'Titles, questions, descriptions and outcomes name a practice case by what it is, without “fiktif” or “fictional”: the writers copy these words into what students read.', ok: !labelled.length && !labelledWeeks.length, level: labelled.length || labelledWeeks.length ? 'fix' : 'ok', detail: labelled.length || labelledWeeks.length ? `Says “${labelWords.join('”, “')}” in ${[...labelledWeeks.map((w) => `week ${w.week}`), ...labelled.map((i) => i.key)].join(', ')}` : 'None found', itemKeys: keys(labelled) },
     { id: 'outcomes', name: 'Every item has learning outcomes', what: 'Each item states what students can do afterwards.', ok: !noGoals.length, level: noGoals.length ? 'fix' : 'ok', detail: noGoals.length ? `${noGoals.length} item(s) have none` : `All ${items.length} items have them`, itemKeys: keys(noGoals) },
     { id: 'sources', name: 'Items are backed by your sources', what: 'Readings, videos and activities point to at least one approved file.', ok: !noSource.length, level: noSource.length ? 'check' : 'ok', detail: noSource.length ? `${noSource.length} item(s) point to no source` : 'Every item points to a source', itemKeys: keys(noSource) },
     { id: 'bloom', name: 'Outcomes match each item’s Bloom level', what: 'The first verb of each outcome fits the item level.', ok: !off.length, level: off.length ? 'check' : 'ok', detail: off.length ? `${off.length} item(s) have an outcome far above or below their level` : 'No big mismatch', itemKeys: keys(off) },
@@ -715,13 +745,18 @@ async function writeAndPolish(doc: CourseDoc, w: Week, it: Item, section: string
   }
   // QA 2026-12-07 (brief 01): what the language checks still find goes back to the editor once, sentence by sentence;
   // the second edit stays only if it kept every fact and leaves fewer such sentences
-  const style = { ...textStyle(doc), type: it.type };
+  // the made-up examples too: a "fiktif" label, a "Bayangkan …" opener, a company name no reference gives
+  const style = { ...textStyle(doc), type: it.type, refText: refTextOf(doc) };
   const left = styleLeftovers(res.markdown, style);
   if (left.length) {
     const again = await polishItem(doc, w, it, res.markdown, weekTerms, [], left);
     if (again.polish.kept && styleLeftovers(again.markdown, style).length < left.length) res = { markdown: again.markdown, polish: { ...again.polish, draftWords: words(draft.markdown) } };
   }
-  let markdown = fitToReading(doc, w, it, res.markdown);
+  // a made-up example the editor still left worded as made up is retold sentence by sentence (guarded; no call when none is left)
+  const retold = await retellMadeUp(doc, res.markdown, { type: it.type, refText: style.refText });
+  if (retold.changed) res = { ...res, markdown: retold.markdown };
+  // a label left in a heading, a table head or on a line of its own ("## Skenario (contoh fiktif)") goes; no other word changes
+  let markdown = unlabelHeadings(fitToReading(doc, w, it, res.markdown));
   // formatting only, no word changes: list items without bold labels (activities), one bold phrase per paragraph (reading)
   if (['guided_activity', 'discussion_forum', 'embedded_interactive_app'].includes(it.type)) markdown = unboldListLabels(markdown);
   if (it.type === 'reading_material') markdown = oneBoldPerParagraph(markdown);
