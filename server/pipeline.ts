@@ -4,6 +4,7 @@
  * onto the course document. Prompts are compact versions of guide/prompts/*.md.
  */
 import type { Bloom, Check, Choice, Competency, ContentItem, ContentWeek, CoreConcept, CourseDoc, CourseTerm, FinalKind, Finding, Item, ItemJob, ItemType, PlainFinding, TermFinding, Week } from '../shared/course.ts';
+import { glossaryCopies, glossaryMeanings, proseOf, weekRepeats, type RepeatPage } from '../shared/repeats.ts';
 import { backfillParts, boldOnlyGlossary, partIdOf, practiseEveryConcept, DEFAULT_MAX_WEEK_WORDS, JOB_LABEL, boldTerms, keepGlossaryInReading, limitBoldTerms, PRACTICE, courseOverviewMarkdown, demoteUnpractised, forumWeeksCheck, glossaryShort, glossarySync, jobOf, orderCheck, plannedWithConcepts, rolesCheck, sortWeekItems, weekOverviewMarkdown, weekWords, weekWordsCheck } from '../shared/outline.ts';
 import { LANG_LINE, POLISH_STEPS, textStyle, acceptPolish, fixDashes, languageChecks, mergeTerms, parseGlossaryTerms, splitForPolish, styleBlock, styleLeftovers, termsPrompt, termsUpTo, unboldListLabels, type StyleLeft, type TextLang } from '../shared/style.ts';
 import type { QuizSettings } from '../shared/course.ts';
@@ -53,8 +54,8 @@ export function system(doc: CourseDoc, role: string, style?: TextLang) {
 }
 
 /** The course terms a writer of this week uses, as a prompt block (empty when there are none yet). */
-export function termsFor(doc: CourseDoc, week: number, use: 'id' | 'en' | 'subtitles' = courseText(doc), extra: CourseTerm[] = []) {
-  return termsPrompt(termsUpTo(mergeTerms(doc.terms ?? [], extra), week), use);
+export function termsFor(doc: CourseDoc, week: number, use: 'id' | 'en' | 'subtitles' = courseText(doc), extra: CourseTerm[] = [], o: { definitions?: boolean } = {}) {
+  return termsPrompt(termsUpTo(mergeTerms(doc.terms ?? [], extra), week), use, o);
 }
 
 /** Add the terms of a week's glossary to the course term list (on approval). The lecturer's own rows win. */
@@ -584,7 +585,7 @@ const CONTENT_TYPES: ItemType[] = ['week_overview', 'reading_material', 'glossar
 export const isContentItem = (t: ItemType) => CONTENT_TYPES.includes(t);
 
 const FORMAT: Partial<Record<ItemType, string>> = {
-  glossary: '6 to 10 terms of this week, taken from the reading (the terms it writes in bold first), as one plain list: no "##" groups, no table, at most 300 words. Each entry on one line: "- **Indonesian term** (*English term exactly as the video says it*): the meaning in one sentence, the same as the reading definition. Contoh: one short example." Leave out the English term only when the term itself is English.',
+  glossary: '6 to 10 terms of this week, taken from the reading (the terms it writes in bold first), as one plain list: no "##" groups, no table, at most 300 words. Each entry on one line: "- **Indonesian term** (*English term exactly as the video says it*): the meaning in one short sentence. Contoh: one short example." The meaning is the one the reading gives, said in new, shorter words: never 8 words in a row from the reading (students have just read it; the glossary is a reminder, not a copy). The example is a new one, not the example of the reading. Leave out the English term only when the term itself is English.',
 };
 
 /** The format text for the writer of one item; the reading's depends on the week's videos and core concepts (brief 02). */
@@ -596,7 +597,7 @@ export function formatOf(doc: CourseDoc, w: Week, it: Item): string | undefined 
   if (it.type === 'interactive_poll') return pollFormat(lang, { position: it.position, check: jobOf(it) === 'misconception_check', followsForum: w.items.some((i) => i.type === 'discussion_forum' && i.followsPoll) });
   // an English course's glossary lists English terms (QA 2026-12-07: it copied the Indonesian "**arus kas** (*cash flow*)" form,
   // and half its terms were not in the English reading)
-  if (it.type === 'glossary' && lang === 'en') return '6 to 10 terms of this week, taken from the reading (the terms it writes in bold first), as one plain list: no "##" groups, no table, at most 300 words. Each entry on one line, in English: "- **term exactly as the reading writes it**: the meaning in one sentence, the same as the reading definition. Example: one short example." Only terms the reading uses.';
+  if (it.type === 'glossary' && lang === 'en') return '6 to 10 terms of this week, taken from the reading (the terms it writes in bold first), as one plain list: no "##" groups, no table, at most 300 words. Each entry on one line, in English: "- **term exactly as the reading writes it**: the meaning in one short sentence. Example: one short example." The meaning is the one the reading gives, said in new, shorter words: never 8 words in a row from the reading. The example is a new one, not the example of the reading. Only terms the reading uses.';
   if (it.type !== 'reading_material') return FORMAT[it.type];
   const videos = w.items.filter((i) => i.type === 'video_lecture').map((v) => ({ title: v.title, job: jobOf(v) ? JOB_LABEL[jobOf(v)!] : undefined }));
   return readingFormat(courseText(doc), { videos, concepts: w.coreConcepts?.length ?? 0 });
@@ -619,25 +620,7 @@ export async function generateWeekContent(doc: CourseDoc, week: number, ctl: Job
   for (const it of items.filter((i) => i.type === 'reading_material')) { cw.items[it.key] = await writeAndPolish(doc, w, it, section, [], instruction, tips); done(); }
   let weekTerms: CourseTerm[] = [];
   for (const it of items.filter((i) => i.type === 'glossary')) {
-    cw.items[it.key] = await writeAndPolish(doc, w, it, section, weekTerms, instruction, tips);
-    // brief 07: every term the reading writes in bold is in a glossary; a glossary that misses some is written once more
-    const reading = items.find((i) => i.type === 'reading_material');
-    if (plannedWithConcepts(w) && reading && cw.items[reading.key]) {
-      const known = mergeTerms(doc.terms ?? [], earlierGlossaryTerms(doc, week));
-      const both = (md: string) => glossarySync(cw.items[reading.key].markdown, md, known, week);
-      const problems = (md: string) => { const s = both(md); return s.notInGlossary.length + s.missingInReading.length; };
-      const first = both(cw.items[it.key].markdown);
-      // also an entry the reading never uses (QA 2026-12-07: the six-entry minimum kept 5 such entries of an English glossary)
-      if (first.notInGlossary.length || first.missingInReading.length) {
-        ctl.note(`Glossary ${it.key}: ${[first.notInGlossary.length ? `misses ${first.notInGlossary.join(', ')}` : '', first.missingInReading.length ? `has ${first.missingInReading.join(', ')}, which the reading never uses` : ''].filter(Boolean).join('; ')}: writing it once more`);
-        const ask = [first.notInGlossary.length ? `The glossary must also define these terms the reading writes in bold: ${first.notInGlossary.join(', ')}.` : '', first.missingInReading.length ? `Leave out these entries: the reading never uses them: ${first.missingInReading.join(', ')}.` : '', 'Keep 6 to 10 entries, all of them terms the reading uses.'].filter(Boolean).join(' ');
-        const again = await writeAndPolish(doc, w, it, section, weekTerms, `${instruction ? `${instruction}\n` : ''}${ask}`, tips).catch(() => null);
-        if (again && problems(again.markdown) < problems(cw.items[it.key].markdown)) cw.items[it.key] = again;
-      }
-      // last: the reading keeps bold only on terms a glossary explains (only asterisks go), so glossary_sync holds
-      const fixed = boldOnlyGlossary(cw.items[reading.key].markdown, cw.items[it.key].markdown, known, week);
-      if (fixed.unbolded.length) { cw.items[reading.key] = { ...cw.items[reading.key], markdown: fixed.markdown, words: words(fixed.markdown) }; ctl.note(`Reading: bold taken off ${fixed.unbolded.join(', ')} (not in a glossary)`); }
-    }
+    cw.items[it.key] = await writeGlossary(doc, w, it, section, weekTerms, ctl, instruction, tips);
     weekTerms = mergeTerms(weekTerms, parseGlossaryTerms(cw.items[it.key].markdown, week)); done();
   }
   // the poll comes before the forum, so the forum can build on it without telling the same case (brief 06)
@@ -652,6 +635,44 @@ export async function generateWeekContent(doc: CourseDoc, week: number, ctl: Job
   cw.state = 'IN_REVIEW';
 }
 
+/**
+ * The glossary, after the reading (brief 07): every term the reading writes in bold is in a glossary, and no entry the
+ * reading never uses; and (8 December 2026) no meaning copies the reading word for word. A glossary with any of these
+ * is written once more with what to change, and the version with fewer problems stays. Last, the reading keeps bold
+ * only on terms a glossary explains. Returns the glossary; the reading may lose some bold (only asterisks go).
+ */
+async function writeGlossary(doc: CourseDoc, w: Week, it: Item, section: string, weekTerms: CourseTerm[], ctl: JobCtl | undefined, instruction?: string, tips?: string): Promise<ContentItem> {
+  const cw = doc.content[w.week]!;
+  let out = await writeAndPolish(doc, w, it, section, weekTerms, instruction, tips);
+  const reading = w.items.find((i) => i.type === 'reading_material'); const rmd = reading ? cw.items[reading.key]?.markdown : undefined;
+  if (!reading || !rmd) return out;
+  const synced = plannedWithConcepts(w);
+  const known = mergeTerms(doc.terms ?? [], earlierGlossaryTerms(doc, w.week));
+  const look = (md: string) => { const s = synced ? glossarySync(rmd, md, known, w.week) : { notInGlossary: [], missingInReading: [] }; return { ...s, copies: glossaryCopies(rmd, md) }; };
+  const problems = (md: string) => { const s = look(md); return s.notInGlossary.length + s.missingInReading.length + s.copies.length; };
+  const first = look(out.markdown);
+  if (first.notInGlossary.length || first.missingInReading.length || first.copies.length) {
+    // also an entry the reading never uses (QA 2026-12-07: the six-entry minimum kept 5 such entries of an English glossary)
+    const copied = [...new Set(first.copies.map((c) => c.term))];
+    ctl?.note(`Glossary ${it.key}: ${[first.notInGlossary.length ? `misses ${first.notInGlossary.join(', ')}` : '', first.missingInReading.length ? `has ${first.missingInReading.join(', ')}, which the reading never uses` : '', copied.length ? `copies the reading for ${copied.join(', ')}` : ''].filter(Boolean).join('; ')}: writing it once more`);
+    const ask = [
+      first.notInGlossary.length ? `The glossary must also define these terms the reading writes in bold: ${first.notInGlossary.join(', ')}.` : '',
+      first.missingInReading.length ? `Leave out these entries: the reading never uses them: ${first.missingInReading.join(', ')}.` : '',
+      copied.length ? `These meanings copy the reading word for word: ${first.copies.slice(0, 6).map((c) => `${c.term} ("${c.phrase}")`).join('; ')}. Say each of them in new, shorter words with the same meaning, and give a new example (a name of a law, standard or organisation may stay).` : '',
+      'Keep 6 to 10 entries, all of them terms the reading uses.',
+    ].filter(Boolean).join(' ');
+    cw.items[it.key] = out; // writeItem revises the version it finds there
+    const again = await writeAndPolish(doc, w, it, section, weekTerms, `${instruction ? `${instruction}\n` : ''}${ask}`, tips).catch(() => null);
+    if (again && problems(again.markdown) < problems(out.markdown)) out = again;
+  }
+  // last: the reading keeps bold only on terms a glossary explains (only asterisks go), so glossary_sync holds
+  if (synced) {
+    const fixed = boldOnlyGlossary(rmd, out.markdown, known, w.week);
+    if (fixed.unbolded.length) { cw.items[reading.key] = { ...cw.items[reading.key], markdown: fixed.markdown, words: words(fixed.markdown) }; ctl?.note(`Reading: bold taken off ${fixed.unbolded.join(', ')} (not in a glossary)`); }
+  }
+  return out;
+}
+
 /** Rewrite one item of a written week, then re-run the checks and the review. */
 export async function rewriteItem(doc: CourseDoc, week: number, key: string, ctl: JobCtl, instruction?: string) {
   const w = doc.outline?.weeks.find((x) => x.week === week); const cw = doc.content[week];
@@ -659,7 +680,10 @@ export async function rewriteItem(doc: CourseDoc, week: number, key: string, ctl
   if (!w || !cw || !it) throw new Error('This item is not in the written week.');
   ctl.step(0);
   const section = weekSection(doc, week, 12_000);
-  cw.items[key] = it.type === 'week_overview' ? overviewContent(doc, w) : await writeFitted(doc, w, it, section, weekGlossaryTerms(doc, week), instruction, undefined, ctl);
+  cw.items[key] = it.type === 'week_overview' ? overviewContent(doc, w)
+    // a glossary is written against the reading (its own entries are not given back to it as terms to keep)
+    : it.type === 'glossary' ? await writeGlossary(doc, w, it, section, [], ctl, instruction)
+    : await writeFitted(doc, w, it, section, weekGlossaryTerms(doc, week), instruction, undefined, ctl);
   ctl.step(1);
   cw.checks = contentChecks(doc, week);
   await reviewWeek(doc, week, w.items.filter((i) => isContentItem(i.type)), section);
@@ -829,7 +853,7 @@ function roleLines(doc: CourseDoc, w: Week, it: Item): string {
     const md = r ? doc.content[w.week]?.items[r.key]?.markdown : undefined;
     const bold = md ? boldTerms(md) : [];
     if (bold.length) lines.push(`THE TERMS THE READING WRITES IN BOLD: ${bold.join('; ')}. The glossary has every one of these terms${bold.length < 6 ? `, plus ${6 - bold.length} or more other terms that the reading uses and explains` : ''}, and no term the reading does not use.`);
-    if (md) lines.push(`THE READING OF THIS WEEK (take the terms and their meanings from it):
+    if (md) lines.push(`THE READING OF THIS WEEK (take the terms and their meanings from it, then say each meaning in new, shorter words: do not copy its sentences):
 ${cut(splitForPolish(md).body, 7000)}`);
   }
   if (['guided_activity', 'interactive_poll', 'discussion_forum'].includes(it.type)) {
@@ -865,7 +889,7 @@ export async function polishItem(doc: CourseDoc, w: Week, it: Item, draft: strin
       prompt: `Edit the wording of this ${ITEM_NAMES[it.type] ?? 'text'} for week ${w.week} so a first-year student from any major can follow it after one read. This is an edit, not a new text. Work in four steps and return only the result of step 4:
 ${POLISH_STEPS}
 ${hard.length ? `\nTHE SECOND REVIEW FOUND THESE SENTENCES HARD TO FOLLOW. Make each one simpler (a suggestion is given; keep its facts):\n${hard.map((h) => `- "${h.sentence}" -> for example: "${h.simpler}"`).join('\n')}\n` : ''}${fix.length ? `\nTHE CHECKS STILL FIND THESE SENTENCES. Rewrite each one as asked and keep every fact; leave the rest of the text as it is:\n${fix.map((x) => `- "${x.sentence}" (${x.why})`).join('\n')}\n` : ''}${keep.length ? `\nAN EARLIER EDIT OF THIS TEXT CHANGED THESE (written here without capitals and signs). Keep each one exactly as the text writes it, with its capitals and signs:\n${keep.map((k) => `- ${k}`).join('\n')}\n` : ''}
-${termsFor(doc, w.week, lang, weekTerms)}
+${termsFor(doc, w.week, lang, weekTerms, { definitions: false })}
 
 TEXT TO EDIT:
 ${body.trim()}`,
@@ -891,7 +915,8 @@ async function writeItem(doc: CourseDoc, w: Week, it: Item, section: string, wee
   const cited = [...srcs.filter((s) => s.role !== 'curriculum'), ...appNotes].map((src) => `### ${src.title}\n${cut(sourceText(doc, src.id), 5000)}`).join('\n\n');
   // QA 2026-12-07: the plan is the lecturer's, not a student reference (every reading listed it); only the other files may be cited
   const titles = srcs.filter((s) => s.role !== 'curriculum').map((s) => s.title);
-  const terms = termsFor(doc, week, courseText(doc), weekTerms);
+  // the week's pages get the terms without their stored meanings (they copied them, 8 December 2026)
+  const terms = termsFor(doc, week, courseText(doc), weekTerms, { definitions: false });
   const roles = roleLines(doc, w, it);
   const isPoll = it.type === 'interactive_poll';
   const ask = isPoll ? (o: Parameters<typeof llmJson>[1]) => llmJson<Record<string, unknown>>(doc, o, (v) => (cleanPoll(v) ? null : 'need a scenario, a question and 3 or 4 options with text')) : llm.bind(null, doc);
@@ -900,7 +925,7 @@ async function writeItem(doc: CourseDoc, w: Week, it: Item, section: string, wee
       prompt: `Write the "${it.title}" item for week ${week} ("${w.title}"). ${isPoll ? '' : 'Format: '}${formatOf(doc, w, it)}
 ${isPoll ? 'The title of the poll is given; do not return it.' : 'Start with a "# " title. Write in Markdown.'}
 ${roles ? `${roles}
-` : ''}${terms ? `${terms}\n${it.type === 'glossary' ? 'A concept already on this list keeps exactly these words; add the new terms of this week.'
+` : ''}${terms ? `${terms}\n${it.type === 'glossary' ? 'A concept already on this list keeps exactly its term and English term, and the same meaning said in this glossary\'s own words; add the new terms of this week.'
     : it.type === 'reading_material' ? 'Explain each term of this week the first time the reading uses it (definition in its own sentence).'
     : 'The reading and the glossary already explain these terms: use them exactly as listed, without defining them again.'}\n` : ''}
 What it must cover: ${it.description}
@@ -1079,7 +1104,31 @@ function weekStructureChecks(doc: CourseDoc, w: Week, cw: ContentWeek): Check[] 
   }
   const ww = weekWords(Object.entries(cw.items).flatMap(([key, v]) => { const it = w.items.find((i) => i.key === key); return it ? [{ key, type: it.type, md: v.markdown }] : []; }));
   out.push(weekWordsCheck(ww, doc.profile.maxWeekWords ?? DEFAULT_MAX_WEEK_WORDS, w.week));
+  out.push(repeatedTextCheck(w, cw));
   return out;
+}
+
+/**
+ * `repeated_text` (8 December 2026): no page of the week copies 8 or more words in a row from another (Modules 6-11:
+ * 0-4% of a week's 8-word runs; the new system was at 5%, mostly a glossary that gave the reading's definitions word
+ * for word). Headings, reference lists, the lecturer's notes, the glossary's term names and the week overview (a list
+ * of the other pages) are left out. A yellow note with the copied words; the lecturer decides.
+ */
+export function repeatedTextCheck(w: Week, cw: ContentWeek): Check {
+  const pages: RepeatPage[] = Object.entries(cw.items).flatMap(([key, v]) => {
+    const it = w.items.find((i) => i.key === key); if (!it || it.type === 'week_overview') return [];
+    const text = it.type === 'glossary' ? glossaryMeanings(v.markdown).map((g) => g.meaning).join('\n') : proseOf(v.markdown);
+    return [{ key, label: ITEM_NAMES[it.type] ?? it.title, text }];
+  });
+  const r = weekRepeats(pages);
+  const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+  const notes = r.pairs.flatMap((p) => p.phrases.slice(0, 2).map((x) => `${cap(p.a.label)} and ${p.b.label}: "${x.split(' ').length > 14 ? `${x.split(' ').slice(0, 14).join(' ')} …` : x}"`));
+  return {
+    id: 'repeated_text', name: 'Pages do not copy each other', what: 'No page copies 8 or more words in a row from another page of the week: the glossary says the reading\'s meanings in its own words, and other pages use the terms without explaining them again.',
+    ok: !r.pairs.length, level: r.pairs.length ? 'check' : 'ok',
+    detail: r.pairs.length ? `${Math.round(r.share * 100)}% of the week's text stands on two pages. ${notes.slice(0, 4).join('. ')}${notes.length > 4 ? `. And ${notes.length - 4} more` : ''}` : 'No copied sentences between pages',
+    itemKeys: [...new Set(r.pairs.flatMap((p) => [p.a.key, p.b.key]))],
+  };
 }
 
 /* ============================ course start page ============================ */

@@ -539,18 +539,24 @@ export function termsUpTo(terms: CourseTerm[], week: number) {
   return terms.filter((x) => x.firstWeek <= week).sort((a, b) => b.firstWeek - a.firstWeek).slice(0, 80);
 }
 
-/** The term list as a prompt block, for Indonesian text, English narration, or the subtitle translator. */
-export function termsPrompt(terms: CourseTerm[], use: 'id' | 'en' | 'subtitles') {
+/**
+ * The term list as a prompt block, for Indonesian text, English narration, or the subtitle translator.
+ * `definitions: false` (the writers and the editor of the week's pages, 8 December 2026): only the terms, not their
+ * stored meanings. Given the meaning sentence, the reading, glossary and app guide of a later week each copied it word
+ * for word, even when told not to; the reading and the glossary explain a term, the other pages use it.
+ */
+export function termsPrompt(terms: CourseTerm[], use: 'id' | 'en' | 'subtitles', o: { definitions?: boolean } = {}) {
   if (!terms.length) return '';
   if (use === 'en') {
     const xs = terms.filter((x) => x.en || x.keepEnglish);
-    return xs.length ? `COURSE TERMS (say each idea with exactly this English term; explain it plainly the first time):\n${xs.map((x) => `- ${x.en ?? x.term}${x.definition ? `: ${x.definition}` : ''}`).join('\n')}` : '';
+    return xs.length ? `COURSE TERMS (say each idea with exactly this English term; explain it plainly the first time, in your own words: the meaning after the colon is for you, not to be copied):\n${xs.map((x) => `- ${x.en ?? x.term}${x.definition ? `: ${x.definition}` : ''}`).join('\n')}` : '';
   }
   if (use === 'subtitles') {
     const xs = terms.filter((x) => x.en);
     return xs.length ? `COURSE TERMS (translate each English term with exactly this word; a term marked "keep in English" stays in English):\n${xs.map((x) => `- ${x.en} -> ${x.keepEnglish ? `${x.en} (keep in English)` : x.term}`).join('\n')}` : '';
   }
-  return `COURSE TERMS (use exactly these words for these ideas, every time; define a term at its first use in this item if it is new this week):\n${terms.map((x) => `- ${x.keepEnglish ? `${x.en ?? x.term} (keep in English, never translate)` : `${x.term}${x.en ? ` (${x.en})` : ''}`}${x.definition ? `: ${x.definition}` : ''} [week ${x.firstWeek}]`).join('\n')}`;
+  if (o.definitions === false) return `COURSE TERMS (use exactly these terms for these ideas, every time; a term from an earlier week was explained there: use it, with at most a short reminder in new words; define a term new this week at its first use, in your own words):\n${terms.map((x) => `- ${x.keepEnglish ? `${x.en ?? x.term} (keep in English, never translate)` : `${x.term}${x.en ? ` (${x.en})` : ''}`} [week ${x.firstWeek}]`).join('\n')}`;
+  return `COURSE TERMS (use exactly these terms for these ideas, every time; define a term at its first use in this item if it is new this week. The meaning after the colon is for you: when you explain a term, say it in your own words, never copy that sentence):\n${terms.map((x) => `- ${x.keepEnglish ? `${x.en ?? x.term} (keep in English, never translate)` : `${x.term}${x.en ? ` (${x.en})` : ''}`}${x.definition ? `: ${x.definition}` : ''} [week ${x.firstWeek}]`).join('\n')}`;
 }
 
 /**

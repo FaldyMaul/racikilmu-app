@@ -7,6 +7,7 @@
  */
 import type { Check, ItemType, PollDoc } from './course.ts';
 import { countWords, studentPart } from './style.ts';
+import { COPY_RUN, proseOf, sharedPhrases } from './repeats.ts';
 
 export type ActLang = 'id' | 'en';
 const wordsOf = countWords;
@@ -253,19 +254,7 @@ export function appGrounded(md: string, appText: string): { unknown: string[]; p
 /* ============================ fitting after writing ============================ */
 
 /** How far a written activity, poll, forum or app guide is from its shape: what to change, and a score (0 = within it). */
-export interface Fit { problems: string[]; score: number; repeats?: string }
-
-/** The 6-word runs a text shares with another, joined into phrases (for the writer: "the same words: …"). */
-function sharedPhrases(a: string, b: string, n = 6): string[] {
-  const ta = flat(a).split(' '); const tb = ` ${flat(b)} `; const out: string[] = []; let run: string[] = [];
-  for (let i = 0; i < ta.length; i++) {
-    const hit = i + n <= ta.length && tb.includes(` ${ta.slice(i, i + n).join(' ')} `);
-    if (hit) run = run.length ? [...run, ta[i + n - 1]] : ta.slice(i, i + n);
-    else if (run.length) { out.push(run.join(' ')); run = []; }
-  }
-  if (run.length) out.push(run.join(' '));
-  return out;
-}
+export interface Fit { problems: string[]; score: number; repeats?: string; /** sentences copied from the reading (8 words or more in a row) */ copies?: string[] }
 
 /**
  * Shared phrases that retell another text's case: 6 or more words in a row that carry a detail of it (a number), or
@@ -297,16 +286,23 @@ export function activityFit(type: ItemType, md: string, o: { lang: ActLang; read
     const same = sc && o.reading ? caseRepeats(sc, o.reading) : [];
     if (same.length) { problems.push('the scenario repeats the reading’s example'); score += 50; return { problems, score, repeats: same.slice(0, 3).join('" / "') }; }
   }
+  // 8 December 2026: an app guide gave the reading's definition of a term again, word for word ("repeated text" score)
+  const copies = o.reading ? sharedPhrases(proseOf(md), o.reading, COPY_RUN) : [];
+  if (copies.length) { problems.push(`${copies.length} sentence${copies.length > 1 ? 's' : ''} copied from the reading`); score += 20 * copies.length; return { problems, score, copies }; }
   return { problems, score };
 }
 
 /** What the writer is asked when an item is outside its shape (one more pass; the version closer to the shape stays). */
 export function fitAsk(type: ItemType, f: Fit): string {
   const what = `This version is outside its shape: ${f.problems.join('; ')}.`;
-  if (type === 'guided_activity') return `${what} Write it again within the limits: at most 6 steps (merge steps that belong together, one action each), at most 400 words before the lecturer's notes (those notes do not count), and every part in order. Keep the template, the formulas and the example.`;
+  const copies = f.copies?.length ? ` These words are copied from the reading: "${f.copies.slice(0, 3).join('" / "')}". Students have read it: do not explain its terms again; use the terms, and say anything you must repeat in new words (a name of a law, standard or organisation may stay).` : '';
+  const shapeToo = (f.problems.length > (f.copies?.length ? 1 : 0));
+  if (type === 'guided_activity') return shapeToo
+    ? `${what} Write it again within the limits: at most 6 steps (merge steps that belong together, one action each), at most 400 words before the lecturer's notes (those notes do not count), and every part in order.${copies} Keep the template, the formulas and the example.`
+    : `${what}${copies} Keep the steps, the template, the formulas and the example.`;
   if (type === 'interactive_poll' && f.repeats) return `${what} It uses the same words as the reading: "${f.repeats}". Use another case than the reading's example: another kind of business, other people and other numbers, so students apply the idea to something new.${f.problems.length > 1 ? ' Fix the other points too.' : ''}`;
-  if (type === 'discussion_forum') return `${what} Write it again with every part in order, a case of at most 100 words, and a reply task that asks for at least 1 reply.`;
-  return `${what} Write it again with every part of the format, and keep what already works.`;
+  if (type === 'discussion_forum' && shapeToo) return `${what} Write it again with every part in order, a case of at most 100 words, and a reply task that asks for at least 1 reply.${copies}`;
+  return `${what} Write it again with every part of the format, and keep what already works.${copies}`;
 }
 
 /* ================================== checks ================================== */

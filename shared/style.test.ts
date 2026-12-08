@@ -161,6 +161,16 @@ test('term lists from the browser are cleaned, and the prompt shows the right wo
   assert.equal(termsPrompt([], 'id'), '');
 });
 
+test('the writers of the week pages get the terms without their stored meanings (they copied them, 8 December 2026)', () => {
+  const t = [{ term: 'arus kas operasi', en: 'operating cash flow', definition: 'uang dari kegiatan jual beli sehari-hari, seperti penerimaan pelanggan dan pembayaran pemasok.', firstWeek: 1 }];
+  const pages = termsPrompt(t, 'id', { definitions: false });
+  assert.match(pages, /- arus kas operasi \(operating cash flow\) \[week 1\]/);
+  assert.doesNotMatch(pages, /penerimaan pelanggan/);
+  assert.match(pages, /earlier week was explained there/);
+  // quizzes, the final assessment and marking keep the meaning, so their keys follow what was taught
+  assert.match(termsPrompt(t, 'id'), /penerimaan pelanggan/);
+});
+
 test('subtitles get only the listed terms the narration says, in its English form', () => {
   const block = subtitleTerms(TERMS, ['Cash flow tracks money. The burn rate shows how fast it goes.']);
   assert.match(block, /cash flow -> arus kas/);
