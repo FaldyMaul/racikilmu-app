@@ -12,7 +12,7 @@ import { finalSetChecks } from '../shared/marking.ts';
 import { balanceKeys, cleanSettings, quizChecks, quizChecksFor, quizContext } from '../shared/quiz.ts';
 import { autoRefine, reviewQuestions, weekMaterial, weekRefs, writeQuestions } from './quiz.ts';
 import { citeable } from '../shared/course.ts';
-import { machineFormatChecks, numberSet, oneBoldPerParagraph, planRefsOut, readingChecks, readingFormat } from '../shared/reading.ts';
+import { machineFormatChecks, numberSet, oneBoldPerParagraph, planRefsOut, readingChecks, readingFormat, uncodeNumbers } from '../shared/reading.ts';
 import { designReading, removeVisual } from './reading_visuals.ts';
 import { activityChecks, activityFit, appFormat, cleanPoll, fitAsk, forumFormat, gaFormat, pollFormat, pollMarkdown, replyPromptOf, withReplyBox } from '../shared/activities.ts';
 import { LAYOUT_GROUPS, PALETTES, SYSTEMS } from '../shared/themes.ts';
@@ -783,6 +783,8 @@ async function writeAndPolish(doc: CourseDoc, w: Week, it: Item, section: string
   let markdown = unlabelHeadings(fitToReading(doc, w, it, res.markdown));
   // formatting only, no word changes: list items without bold labels (activities), one bold phrase per paragraph (reading)
   if (['guided_activity', 'discussion_forum', 'embedded_interactive_app'].includes(it.type)) markdown = unboldListLabels(markdown);
+  // numbers are text, not code: an app guide showed a cell value as `Rp120,000,000` (8 December 2026)
+  markdown = uncodeNumbers(markdown, courseText(doc)).markdown;
   if (it.type === 'reading_material') markdown = oneBoldPerParagraph(markdown);
   const extra: Pick<ContentItem, 'visuals' | 'formulas' | 'replyPrompt'> = {};
   if (it.type === 'discussion_forum') { markdown = withReplyBox(markdown, courseText(doc)); extra.replyPrompt = replyPromptOf(markdown); }

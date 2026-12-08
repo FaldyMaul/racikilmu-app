@@ -168,6 +168,22 @@ test('file names and cell references in backticks are allowed in an app guide or
   assert.equal(f(false).level, 'fix');
   const loud = machineFormatChecks([{ key: 'a', md: 'Gunakan 🚀 sekarang', label: 'x', code: true }]).find((c) => c.id === 'formatting')!;
   assert.equal(loud.level, 'fix');
+  // 8 December 2026: an app guide showed a cell value in code font
+  const amount = machineFormatChecks([{ key: 'a', md: 'Sel biru berisi `Rp120,000,000`.', label: 'App', code: true }]).find((c) => c.id === 'formatting')!;
+  assert.equal(amount.level, 'fix'); assert.match(amount.detail, /1 number in code font/);
+});
+
+import { numberSpans, uncodeNumbers } from './reading.ts';
+test('numbers are text, not code: amounts lose the backticks and take Indonesian separators; formulas and names stay code', () => {
+  const md = 'Sel biru berisi `Rp120,000,000`, margin `35%`, sekitar `1,5 juta`. Tulis `=SUM(B6:B8)` di sel `B9` pada lembar `Latihan` file `Latihan 2.xlsx`.\n\n```\nx = `12`\n```';
+  assert.deepEqual(numberSpans(md), ['Rp120,000,000', '35%', '1,5 juta', '12']);
+  const r = uncodeNumbers(md, 'id');
+  assert.match(r.markdown, /berisi Rp120\.000\.000, margin 35%, sekitar 1,5 juta\./);
+  assert.match(r.markdown, /`=SUM\(B6:B8\)` di sel `B9` pada lembar `Latihan` file `Latihan 2\.xlsx`/);
+  assert.match(r.markdown, /```\nx = `12`\n```/, 'fenced code is left as it is');
+  assert.deepEqual(r.changed, ['Rp120,000,000', '35%', '1,5 juta']);
+  assert.match(uncodeNumbers('Cell shows `$1,200`? No: `1,200 units`.', 'en').markdown, /`\$1,200`\? No: `1,200 units`\./, 'not an amount this rule knows: left alone');
+  assert.equal(uncodeNumbers('Revenue `120,000`.', 'en').markdown, 'Revenue 120,000.', 'an English course keeps its commas');
 });
 
 /* ---- QA 2026-12-07: readings cited the lecturer's own plan, inline and in the reference list ---- */

@@ -90,7 +90,31 @@ export function formattingHits(md: string) {
     emoji: (t.match(/\p{Extended_Pictographic}/gu) ?? []).length,
     html: (t.match(/<\/?[a-z][a-z0-9]*(?:\s[^<>]*)?>/gi) ?? []).length,
     caps: emphasisHits(md).loud,
+    /** numbers and amounts in code font, also where code is allowed (an app guide or an activity) */
+    codeNumbers: numberSpans(t).length,
   };
+}
+
+/** A code span that holds only a number or an amount: `Rp120,000,000`, `35%`, `1.5 juta`. Formulas (`=B9-B15`), cell references (`B6`) and names stay code. */
+const NUMBER_SPAN = /`(\s*(?:Rp\s?)?[-−+]?\d[\d.,\s]*(?:%|\s?(?:juta|ribu|miliar|triliun|million|thousand|billion|bulan|hari|months?|days?))?\s*)`/giu;
+export const numberSpans = (md: string): string[] => [...md.matchAll(NUMBER_SPAN)].map((m) => m[1].trim());
+
+/**
+ * Numbers are text, not code (scorecard "numbers in a computer-code font"; 8 December 2026: an app guide showed a cell
+ * value as `Rp120,000,000`). Formatting only, after writing: the backticks around a number or amount go, and in an
+ * Indonesian course an amount with English thousands commas takes the house style (Rp120.000.000). Fenced code is left
+ * as it is; formulas, cell references, file and sheet names keep their code font.
+ */
+export function uncodeNumbers(md: string, lang: 'id' | 'en'): { markdown: string; changed: string[] } {
+  const changed: string[] = [];
+  const parts = md.split(/(```[\s\S]*?```)/g);
+  const out = parts.map((p) => p.startsWith('```') ? p : p.replace(NUMBER_SPAN, (_m, inner: string) => {
+    let v = inner.trim();
+    if (lang === 'id') v = v.replace(/\d{1,3}(?:,\d{3})+(?![\d,])/g, (n) => n.replace(/,/g, '.'));
+    changed.push(inner.trim());
+    return v;
+  }));
+  return { markdown: out.join(''), changed };
 }
 
 /** Paragraphs of running text with more than one bold phrase (lists and the glossary are left out). */
@@ -312,12 +336,12 @@ export function readingChecks(c: ReadingCtx): Check[] {
 /** `formatting` and `bold_density` for every student item (brief 08 reuses `formatting`). */
 export function machineFormatChecks(items: { key: string; md: string; label: string; reading?: boolean; /** an app guide or an activity: file names and cell references may be in backticks */ code?: boolean }[]): Check[] {
   const f = items.flatMap((it) => {
-    const h = formattingHits(it.md); if (it.code) h.backticks = 0; const bits = [h.backticks ? `${h.backticks} backtick${h.backticks > 1 ? 's' : ''}` : '', h.latex ? 'LaTeX' : '', h.emoji ? 'emoji' : '', h.html ? 'HTML tags' : '', h.caps.length ? `capitals (${h.caps.slice(0, 2).join(', ')})` : ''].filter(Boolean);
+    const h = formattingHits(it.md); if (it.code) h.backticks = 0; const bits = [h.backticks ? `${h.backticks} backtick${h.backticks > 1 ? 's' : ''}` : '', it.code && h.codeNumbers ? `${h.codeNumbers} number${h.codeNumbers > 1 ? 's' : ''} in code font` : '', h.latex ? 'LaTeX' : '', h.emoji ? 'emoji' : '', h.html ? 'HTML tags' : '', h.caps.length ? `capitals (${h.caps.slice(0, 2).join(', ')})` : ''].filter(Boolean);
     return bits.length ? [{ key: it.key, note: `${it.label}: ${bits.join(', ')}` }] : [];
   });
   const b = items.filter((it) => it.reading).flatMap((it) => { const n = boldDensity(it.md); return n ? [{ key: it.key, note: `${it.label}: ${n} paragraph${n > 1 ? 's' : ''} with more than one bold phrase` }] : []; });
   return [
-    mk('formatting', 'No machine formatting', 'No backticks, LaTeX, emoji, HTML tags or ordinary words in capitals in what students read.', f, 'fix', 'Clean'),
+    mk('formatting', 'No machine formatting', 'No backticks, LaTeX, emoji, HTML tags or ordinary words in capitals in what students read. App guides and activities may show file names, cells and formulas in code font, but never a number.', f, 'fix', 'Clean'),
     mk('bold_density', 'Calm emphasis in the reading', 'At most one bold phrase in a paragraph of the reading.', b, 'check', 'Within the limit'),
   ];
 }
