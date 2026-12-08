@@ -40,9 +40,12 @@ const countWords = (s: string) => s.trim().split(/\s+/).filter(Boolean).length;
 /** Words of a text that are neither in the common-word list nor part of a course term (lower case). */
 export function unknownWords(text: string, common: Set<string>, terms: string[]): string[] {
   const termWords = new Set(terms.flatMap((t) => wordsIn(t)));
+  // names are not vocabulary: a word written with a capital where no sentence starts ("Kedai Kopi Racik", "Bandung",
+  // "January"; first run with the lists, 8 December 2026, flagged these)
+  const names = new Set([...text.matchAll(/(?<![.!?]\s|^)(?<=\s|["“(])([A-Z][a-z]+(?:'[a-z]+)?)/g)].map((m) => m[1].toLowerCase()));
   const found = new Set<string>();
   for (const w of wordsIn(text)) {
-    if (w.length < 3 || common.has(w) || termWords.has(w)) continue;
+    if (w.length < 3 || common.has(w) || termWords.has(w) || names.has(w)) continue;
     const base = [w.replace(/'s$/, ''), w.replace(/(ing|ed|es|s|ly)$/, ''), w.replace(/(ing|ed)$/, 'e'), w.replace(/ies$/, 'y')];
     if (base.some((b) => common.has(b))) continue;
     found.add(w);

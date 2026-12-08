@@ -49,6 +49,12 @@ test('vocabulary: words outside the common lists and the terms are counted and l
   assert.deepEqual(unknownWords('Cash flow is in a shop.', common, terms), []);
 });
 
+test('vocabulary: names written with a capital inside a sentence are not counted as hard words', () => {
+  const common = new Set(['runs', 'in', 'grew', 'the', 'shop']);
+  // first run with the real lists (8 December 2026) flagged "kedai", "kopi", "racik" and "january"
+  assert.deepEqual(unknownWords('Rina runs Kedai Kopi Racik in Bandung. Revenue grew in January.', common, []), ['rina', 'revenue']);
+});
+
 test('without word lists the vocabulary part is skipped and said so', () => {
   const r = narrationLevel([{ id: '8', text: 'Cash is easy.' }], { terms });
   assert.equal(r.vocabulary, 'no-list');
